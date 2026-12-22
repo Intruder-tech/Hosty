@@ -1,0 +1,71 @@
+# Roadmap
+
+Dependency-aware plan. Each unit is independently testable and follows the loop in `CLAUDE.md`. Unit lists for later phases are provisional and are refined at the start of each phase.
+
+## Dependency graph (phases)
+
+```text
+P0 Foundation
+ └─ P1 Core backend ──┬─ P2 Administration ──┬─ P3 AI runtime ──┬─ P4 Communication ─┐
+                      │                      │                  └─ P5 Workflow Studio ┤
+                      │                      └──────────────────────────────────────── P6 Healthcare
+                      └─ P8 Billing (entitlement primitives can start after P2)        │
+                                                         P7 Adaptive workspaces ◄──────┘
+                                                         P9 Hardening ◄── all
+                                                         P10 Controlled launch ◄── P9
+```
+
+## Phase 0 — Repository and architecture foundation
+
+Docs structure, ADRs, threat model, roadmap, CLAUDE.md, progress.md, docs check script. **Status: see `progress.md`.**
+
+## Phase 1 — Core backend foundation
+
+| Unit | Scope | Depends on | Acceptance (summary) |
+|------|-------|-----------|----------------------|
+| 1.1 | `services/core-api` skeleton: Go module, Chi router, validated env config, `slog` JSON logging, request id, body size limits, server timeouts, graceful shutdown, `/healthz` `/readyz`, unit tests, GitHub Actions CI (vet, test, govulncheck, docs check) | P0 | `go test ./...` passes; invalid config fails startup with clear error; health endpoints tested; CI green |
+| 1.2 | Local PostgreSQL via Compose; control-plane DB connection (`pgx`), migration tool selection (ADR-013), first control-plane migration, readiness check on DB | 1.1, Docker/Postgres available | Migrations apply and re-run idempotently; readiness fails when DB is down |
+| 1.3 | Platform-admin identity: accounts, Argon2id hashing, session create/validate/revoke, login rate limit (in-process first) | 1.2 | Auth tests incl. wrong password, revoked session, timing-safe compare |
+| 1.4 | MFA: TOTP enrollment/verify mandatory for privileged identities; WebAuthn passkeys | 1.3 | Privileged login impossible without MFA (tested) |
+| 1.5 | Authorization core: `Authorizer` interface, default-deny RBAC/ABAC evaluator, middleware, permission catalog | 1.3 | Table-driven allow/deny tests; unknown action denied |
+| 1.6 | Tamper-evident audit log (ADR-015) | 1.2 | Tampering with any entry detected by verifier test |
+| 1.7 | Secret store integration (OpenBao dev mode locally) behind a `SecretStore` interface | 1.2 | No credentials in config files; rotation path tested |
+| 1.8 | Tenant provisioning: create org → create DB + login role → store credentials → run tenant migrations → record status | 1.5, 1.6, 1.7 | Provisioning idempotent; failure leaves recorded status; no shared runtime superuser |
+| 1.9 | Tenant connection routing + pool management; tenant-isolation test harness | 1.8 | Cross-tenant access attempts fail in automated tests |
+| 1.10 | Distributed rate limiting with Valkey (token bucket, fail-closed policy per endpoint class) | 1.1 | Atomicity under concurrency tested; fail-closed verified with Valkey down |
+
+## Phase 2 — Administration
+
+Org identities (owner/admin/branch/department/employee/customer), memberships, invitations, permission assignment within platform policy, step-up auth for privileged actions, platform admin API, org suspension, break-glass access, OpenAPI contracts + generated client.
+
+## Phase 3 — AI runtime
+
+`ai-runtime` service, provider adapters, model profiles and region-aware routing, AI employee identities and lifecycle, tool registry + authorization gateway, action pipeline, metering, knowledge ingestion + pgvector retrieval with scope filters, memory isolation, evaluation suite (incl. prompt-injection cases).
+
+## Phase 4 — Communication
+
+Gateway, web chat first, then healthcare-relevant channel (WhatsApp/SMS/voice per provider decision), signed webhooks, dedup, normalization, consent, conversation identity, human takeover, delivery tracking, dead letters.
+
+## Phase 5 — Workflow Studio
+
+Definition schema + validator, Temporal integration, execution budgets, approval gates, simulation, publish/rollback, React Flow editor, AI generation into drafts.
+
+## Phase 6 — Healthcare
+
+Module manifest + migrations, clinics/branches, doctors and availability, patients + consent, appointment engine with exclusion constraints, waiting lists, reminders, AI receptionist with clinical-safety policy, receptionist workspace.
+
+## Phase 7 — Adaptive workspaces
+
+Four Next.js apps on real contracts, widget/layout system, branding, mandatory security indicators, mobile + desktop validation.
+
+## Phase 8 — Billing
+
+Usage events, entitlements, plans, credit balances, double-entry ledger, invoices, payment provider integration, reconciliation, spend ceilings.
+
+## Phase 9 — Production hardening
+
+Pentest/independent security review, tenant-isolation test campaign, load tests to set limits, failure and restore drills, dependency audit, compliance review.
+
+## Phase 10 — Controlled launch
+
+Staging validation, runbooks, deployment docs, launch approval.

@@ -1,0 +1,36 @@
+# Architecture Decision Records
+
+Status values: **Approved** (binding; change requires explicit owner approval), **Proposed** (recommended, awaiting approval), **Superseded**, **Rejected**.
+
+## Approved decisions (from the Master Development Directive)
+
+| ID | Decision | Status | Consequences |
+|----|----------|--------|--------------|
+| ADR-001 | **Product:** AI Business Operating System with a deployable AI workforce. Not a chatbot, not an n8n wrapper, not a healthcare-only app. | Approved | Core platform stays industry-independent; healthcare ships as a module. |
+| ADR-002 | **Intelligence:** Central orchestration with independently configurable AI employees. | Approved | One orchestration engine; each AI employee has its own identity, config, budgets, permissions and memory. |
+| ADR-003 | **Multi-tenancy:** Adaptive runtime with a dedicated PostgreSQL database per organization. | Approved | Control plane + per-tenant data plane; shared DB servers initially, dedicated servers for enterprise. |
+| ADR-004 | **Communication:** Platform-managed communication integrations. | Approved | Platform owns provider adapters, webhook verification, routing and consent; tenants configure, not build. |
+| ADR-005 | **Automation:** Hybrid visual and AI-generated Workflow Studio. | Approved | Versioned workflow schema; visual editor and AI generation produce the same validated artifact. |
+| ADR-006 | **Industry extensions:** Controlled module ecosystem. | Approved | Module SDK + manifest contract; no open marketplace in MVP. |
+| ADR-007 | **Security:** Centralized, platform-controlled security governance. | Approved | Only platform administrators change enforcement; organizations assign roles within platform policy. |
+| ADR-008 | **Dashboard:** Adaptive, modular, customizable workspaces. | Approved | Widget/layout system; mandatory security indicators cannot be removed. |
+| ADR-009 | **Monetization:** Subscription + usage-based hybrid billing. | Approved | Usage metering separated from an auditable ledger; integer minor units. |
+| ADR-010 | **Development:** Evolutionary hybrid architecture: modular core first, independently deployed execution workloads. | Approved | Go modular monolith (`core-api`) + separately deployed workers (AI runtime, workflow, communication). |
+
+## Proposed decisions (awaiting approval)
+
+| ID | Decision | Status | Rationale |
+|----|----------|--------|-----------|
+| ADR-011 | Structured monorepo per directive §6, created incrementally (directories appear only when their phase starts). | Proposed | Avoids empty scaffolding presented as progress. |
+| ADR-012 | Go workspace (`go.work`) for Go services; pnpm workspaces for TypeScript apps/packages; Python services managed with `uv`. | Proposed | Each is the standard tool for its ecosystem; validate before Phase 1 unit 1.1 and Phase 3. |
+| ADR-013 | Explicit SQL migrations driven by a Go migration library (candidates: `pressly/goose`, `golang-migrate/migrate`, `jackc/tern`). Selection made in Phase 1 unit 1.2 after evaluating per-tenant execution and locking support. | Proposed | Must run the same versioned set against N tenant databases with status tracking. |
+| ADR-014 | Authorization behind a Go `Authorizer` interface; first implementation in-process RBAC/ABAC with default-deny, OPA evaluated as a later implementation. | Proposed | Keeps policy enforcement centralized without introducing OPA before it is needed. |
+| ADR-015 | Tamper-evident audit log via per-tenant hash chain (each entry stores the hash of the previous entry) plus periodic anchoring in the control plane. | Proposed | Detects modification or deletion without external dependencies. |
+| ADR-016 | Move the repository out of the OneDrive-synced folder before Phase 1. | Proposed | OneDrive sync can corrupt `.git`, lock files and `node_modules`; sync is not a backup for git. |
+
+## Change procedure
+
+1. Add a new row with status **Proposed** and a rationale.
+2. Obtain explicit approval from the product owner.
+3. Change status to **Approved** and record the date in `progress.md`.
+4. Approved decisions ADR-001 to ADR-010 are never edited in place; changes require a new superseding ADR.
