@@ -45,6 +45,11 @@ type Config struct {
 	ControlPlaneMigrationURL string
 	DBMaxConns               int32
 	DBStatementTimeout       time.Duration
+
+	// AdminSessionIdleTimeout ends a platform-admin session after inactivity;
+	// AdminSessionMaxAge ends it regardless of activity (NIST SP 800-63B).
+	AdminSessionIdleTimeout time.Duration
+	AdminSessionMaxAge      time.Duration
 }
 
 // LookupFunc returns the value of an environment variable and whether it is set.
@@ -73,6 +78,9 @@ func Load(lookup LookupFunc) (Config, error) {
 		ControlPlaneMigrationURL: p.str("CONTROL_PLANE_MIGRATION_DATABASE_URL", ""),
 		DBMaxConns:               int32(p.int64("DB_MAX_CONNS", 10)),
 		DBStatementTimeout:       p.duration("DB_STATEMENT_TIMEOUT", 5*time.Second),
+
+		AdminSessionIdleTimeout: p.duration("ADMIN_SESSION_IDLE_TIMEOUT", 30*time.Minute),
+		AdminSessionMaxAge:      p.duration("ADMIN_SESSION_MAX_AGE", 12*time.Hour),
 	}
 
 	if cfg.ControlPlaneDatabaseURL == "" {
@@ -90,6 +98,13 @@ func Load(lookup LookupFunc) (Config, error) {
 	}
 	if cfg.DBStatementTimeout < 100*time.Millisecond || cfg.DBStatementTimeout > 5*time.Minute {
 		p.fail("DB_STATEMENT_TIMEOUT", "must be between 100ms and 5m")
+	}
+
+	if cfg.AdminSessionIdleTimeout < time.Minute || cfg.AdminSessionIdleTimeout > time.Hour {
+		p.fail("ADMIN_SESSION_IDLE_TIMEOUT", "must be between 1m and 1h")
+	}
+	if cfg.AdminSessionMaxAge < cfg.AdminSessionIdleTimeout || cfg.AdminSessionMaxAge > 24*time.Hour {
+		p.fail("ADMIN_SESSION_MAX_AGE", "must be at least the idle timeout and at most 24h")
 	}
 
 	switch cfg.Env {

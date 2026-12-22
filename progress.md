@@ -2,7 +2,7 @@
 
 Single-page progress tracker. **Updated at the end of every logical unit and every phase** as a mandatory step of the development loop (see `CLAUDE.md` → "Progress tracking"). Detailed per-capability status: `docs/IMPLEMENTATION_STATUS.md`.
 
-Last updated: 2026-12-22 · Current phase: **Phase 1 in progress** · Next: **unit 1.3 (platform-admin authentication + sessions)**
+Last updated: 2026-12-22 · Current phase: **Phase 1 in progress** · Next: **unit 1.4 (MFA: TOTP, passkeys)**
 
 ## Phase overview
 
@@ -30,8 +30,8 @@ Phase 1 units (from `docs/ROADMAP.md`):
 |------|-------|--------|
 | 1.1 | core-api skeleton, config, logging, health, CI, Docker image + Compose | Complete (pushed) |
 | 1.2 | PostgreSQL + control-plane migrations | Complete (pushed) |
-| 1.3 | Platform-admin authentication + sessions | Next — needs decision D-4 |
-| 1.4 | MFA (TOTP, passkeys) | Not started |
+| 1.3 | Platform-admin authentication + sessions | Complete (pushed) |
+| 1.4 | MFA (TOTP, passkeys) | Next |
 | 1.5 | Authorization core (default deny) | Not started |
 | 1.6 | Tamper-evident audit log | Not started |
 | 1.7 | Secret store integration | Not started |
@@ -54,7 +54,6 @@ Resolved: B-1 remote authorized (`https://github.com/Intruder-tech/Hosty.git`, `
 | D-1 | Approve proposed ADR-011..016 (`docs/DECISIONS.md`) | Unit 1.1 |
 | D-2 | Move repo out of OneDrive (ADR-016) | Before unit 1.1 (recommended) |
 | D-3 | Confirm migration tool: goose v3 implemented in unit 1.2 (ADR-013) | Owner review |
-| D-4 | Identity approach: build on vetted libraries vs adopt identity server (e.g. Ory Kratos, Zitadel, Keycloak) | Unit 1.3 |
 | D-5 | Production hosting provider and India region | Phase 2 (before staging) |
 | D-6 | AI model providers approved per data class and region | Phase 3 |
 | D-7 | Communication providers (WhatsApp Cloud API vs BSP, SMS with DLT, voice) | Phase 4 |
@@ -62,6 +61,8 @@ Resolved: B-1 remote authorized (`https://github.com/Intruder-tech/Hosty.git`, `
 | D-9 | Payment provider, GST invoicing, plans and prices | Phase 8 |
 | D-10 | Legal/compliance review (DPDP Act and Rules, CERT-In, telemedicine, ABDM) | Before any real patient data |
 | D-11 | Product name; software license (proprietary assumed) | Before public release |
+
+Resolved: D-4 identity built in-house on vetted libraries (owner, 2026-12-22; ADR-019).
 
 ## Log
 
@@ -88,3 +89,11 @@ Resolved: B-1 remote authorized (`https://github.com/Intruder-tech/Hosty.git`, `
 - Compose: `postgres` → `core-api-migrate` (one-shot) → `core-api`. CI: integration tests against a PostgreSQL service; full Compose stack job checks `/readyz`.
 - Verified: 15 integration tests pass on Windows and with `-race` on Linux (idempotent re-run; 4 concurrent migrators apply each version once; runtime role denied DELETE, DDL, DROP and `goose_db_version` writes; constraints and UUIDv7 enforced; statement timeout cancels queries; readiness 503 when DB down, 200 when up). Live stack from an empty volume: bootstrap, migrate, healthy; stop/start postgres flips `/readyz` 200 → 503 → 200; re-running migrate applies 0. govulncheck clean. Test databases and roles cleaned up.
 - Fixes during the loop: `.dockerignore` omitted `migrations/` (image build failed); docs-check secret rule now ignores `${VAR}` placeholders and `_test.go` fixtures, and still catches a real DB URL (negative test).
+
+### 2026-12-22 — Unit 1.3
+
+- Owner approved D-4: identity built in-house on vetted libraries (ADR-019). Added `golang.org/x/crypto` v0.62.0 (Argon2id).
+- Migration `00002`: `platform_admins` and `platform_admin_sessions` with column-level runtime grants (the runtime role cannot create, enable, rename or delete admins, or extend a session's absolute expiry).
+- `internal/identity`: Argon2id hashing (bounded concurrency, safe-parameter check, rehash on login), in-process login throttling (fails closed when full), server-side sessions (SHA-256 of a 256-bit token, 30 min sliding idle, 12 h absolute, database time), routes `POST /platform/v1/auth/login`, `GET /platform/v1/auth/session`, `POST /platform/v1/auth/logout`, `POST /platform/v1/auth/logout-all` with a `__Host-` cookie, `no-store` and a JSON-only, same-origin guard on state-changing requests. CLI `core-api admin create|set-password|disable|enable` (schema owner, password from stdin; password change and status change revoke sessions). New config `CORE_API_ADMIN_SESSION_IDLE_TIMEOUT`, `CORE_API_ADMIN_SESSION_MAX_AGE`.
+- Verified: unit tests and 10 identity integration tests pass on Windows and with `-race` on Linux (cookie attributes, only token hash stored, identical failures for wrong password, unknown and disabled accounts, CSRF and body validation, logout and logout-all, idle and absolute expiry plus sliding, revocation on password change and disable, throttling `429`, rehash, runtime role denied 7 administrative statements). A mutation that drops the revocation filter fails 2 tests. Live Compose stack: migrate applied version 2, CLI create (duplicate and weak password exit 2), login `200`, session, wrong password `401`, cross-site logout `403`, logout `204` then `401`, DB holds only 32-byte hashes, disabled account `401`, no password or token in logs. govulncheck clean. Test databases and roles cleaned up.
+- Fix during the loop: routes first used `/v1/platform/...`; moved to the documented `/platform/v1/...` base path (`docs/API.md`).

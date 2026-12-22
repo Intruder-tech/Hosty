@@ -4,24 +4,35 @@
 //
 //	core-api              start the server
 //	core-api healthcheck  probe the local /healthz endpoint (container HEALTHCHECK)
+//	core-api migrate      apply control-plane migrations (schema-owner URL)
+//	core-api admin <create|set-password|disable|enable> -email <address>
+//	                      manage platform admins (schema-owner URL); create and
+//	                      set-password read the password from the first line of stdin
 package main
 
 import (
+	"bufio"
 	"context"
 	"database/sql"
+	"errors"
+	"flag"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	_ "github.com/jackc/pgx/v5/stdlib" // registers the "pgx" database/sql driver
 
 	"github.com/Intruder-tech/Hosty/services/core-api/internal/app"
 	"github.com/Intruder-tech/Hosty/services/core-api/internal/config"
+	"github.com/Intruder-tech/Hosty/services/core-api/internal/identity"
 	"github.com/Intruder-tech/Hosty/services/core-api/internal/migrate"
 	"github.com/Intruder-tech/Hosty/services/core-api/migrations"
 )
@@ -44,8 +55,11 @@ func main() {
 	if len(os.Args) > 1 && os.Args[1] == "migrate" {
 		os.Exit(runMigrate(ctx, cfg, logger))
 	}
+	if len(os.Args) > 1 && os.Args[1] == "admin" {
+		os.Exit(runAdmin(ctx, cfg, os.Args[2:], os.Stdin, logger))
+	}
 	if len(os.Args) > 1 {
-		fmt.Fprintf(os.Stderr, "unknown command %q (want: healthcheck, migrate, or none)\n", os.Args[1])
+		fmt.Fprintf(os.Stderr, "unknown command %q (want: healthcheck, migrate, admin, or none)\n", os.Args[1])
 		os.Exit(2)
 	}
 
@@ -75,6 +89,79 @@ func runMigrate(ctx context.Context, cfg config.Config, logger *slog.Logger) int
 		return 1
 	}
 	logger.Info("control-plane migrations complete", "applied", len(res.Applied), "version", res.Version)
+	return 0
+}
+
+// runAdmin manages platform-admin accounts as the schema owner. The password
+// is read from stdin, never from flags, so it stays out of shell history and
+// process listings.
+func runAdmin(ctx context.Context, cfg config.Config, args []string, stdin io.Reader, logger *slog.Logger) int {
+	if len(args) == 0 {
+		fmt.Fprintln(os.Stderr, "usage: core-api admin <create|set-password|disable|enable> -email <address>")
+		return 2
+	}
+	action := args[0]
+	fs := flag.NewFlagSet("admin "+action, flag.ContinueOnError)
+	email := fs.String("email", "", "admin email address")
+	if err := fs.Parse(args[1:]); err != nil || *email == "" || fs.NArg() != 0 {
+		fmt.Fprintln(os.Stderr, "usage: core-api admin <create|set-password|disable|enable> -email <address>")
+		return 2
+	}
+	if cfg.ControlPlaneMigrationURL == "" {
+		logger.Error("CORE_API_CONTROL_PLANE_MIGRATION_DATABASE_URL is required for admin")
+		return 2
+	}
+
+	var password string
+	if action == "create" || action == "set-password" {
+		line, err := bufio.NewReader(io.LimitReader(stdin, identity.MaxPasswordLen+2)).ReadString('\n')
+		if err != nil && !errors.Is(err, io.EOF) {
+			logger.Error("read password from stdin failed")
+			return 1
+		}
+		password = strings.TrimRight(line, "\r\n")
+		if err := identity.CheckPolicy(password); err != nil {
+			fmt.Fprintln(os.Stderr, err.Error())
+			return 2
+		}
+	}
+
+	ctx, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	conn, err := pgx.Connect(ctx, cfg.ControlPlaneMigrationURL)
+	if err != nil {
+		logger.Error("connect to control plane failed")
+		return 1
+	}
+	defer conn.Close(context.WithoutCancel(ctx))
+
+	h := identity.NewHasher(identity.DefaultArgon2Params, 1)
+	switch action {
+	case "create":
+		var id string
+		if id, err = identity.CreateAdmin(ctx, conn, h, *email, password); err == nil {
+			logger.Info("platform admin created", "admin_id", id)
+		}
+	case "set-password":
+		if err = identity.SetAdminPassword(ctx, conn, h, *email, password); err == nil {
+			logger.Info("platform admin password set; sessions revoked")
+		}
+	case "disable", "enable":
+		if err = identity.SetAdminStatus(ctx, conn, *email, action == "enable"); err == nil {
+			logger.Info("platform admin status changed; sessions revoked", "status", action+"d")
+		}
+	default:
+		fmt.Fprintf(os.Stderr, "unknown admin action %q\n", action)
+		return 2
+	}
+	switch {
+	case errors.Is(err, identity.ErrAdminExists), errors.Is(err, identity.ErrAdminNotFound), errors.Is(err, identity.ErrInvalidEmail):
+		fmt.Fprintln(os.Stderr, err.Error())
+		return 2
+	case err != nil:
+		logger.Error("admin command failed", "error", err.Error())
+		return 1
+	}
 	return 0
 }
 

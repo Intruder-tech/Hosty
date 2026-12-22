@@ -35,7 +35,7 @@ func readyStatus(t *testing.T, dbURL string) int {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() {
-		done <- Serve(ctx, ln, cfg, NewLogger(io.Discard, cfg), database.Checker("control_plane_db", pool))
+		done <- Serve(ctx, ln, cfg, NewLogger(io.Discard, cfg), nil, database.Checker("control_plane_db", pool))
 	}()
 	defer func() { cancel(); <-done }()
 

@@ -67,7 +67,8 @@ func TestLoadDefaults(t *testing.T) {
 		t.Fatalf("unexpected defaults: %+v", cfg)
 	}
 	if cfg.MaxBodyBytes != 1<<20 || cfg.ShutdownTimeout != 20*time.Second ||
-		cfg.DBMaxConns != 10 || cfg.DBStatementTimeout != 5*time.Second || cfg.ControlPlaneDatabaseURL != testDBURL {
+		cfg.DBMaxConns != 10 || cfg.DBStatementTimeout != 5*time.Second || cfg.ControlPlaneDatabaseURL != testDBURL ||
+		cfg.AdminSessionIdleTimeout != 30*time.Minute || cfg.AdminSessionMaxAge != 12*time.Hour {
 		t.Fatalf("unexpected defaults: %+v", cfg)
 	}
 }
@@ -102,6 +103,9 @@ func TestLoadRejectsInvalid(t *testing.T) {
 		"body too small": {map[string]string{"CORE_API_MAX_BODY_BYTES": "10"}, "CORE_API_MAX_BODY_BYTES"},
 		"bad duration":   {map[string]string{"CORE_API_READ_TIMEOUT": "fast"}, "CORE_API_READ_TIMEOUT"},
 		"zero duration":  {map[string]string{"CORE_API_IDLE_TIMEOUT": "0s"}, "CORE_API_IDLE_TIMEOUT"},
+		"idle too short": {map[string]string{"CORE_API_ADMIN_SESSION_IDLE_TIMEOUT": "10s"}, "CORE_API_ADMIN_SESSION_IDLE_TIMEOUT"},
+		"max below idle": {map[string]string{"CORE_API_ADMIN_SESSION_IDLE_TIMEOUT": "45m", "CORE_API_ADMIN_SESSION_MAX_AGE": "30m"}, "CORE_API_ADMIN_SESSION_MAX_AGE"},
+		"max too long":   {map[string]string{"CORE_API_ADMIN_SESSION_MAX_AGE": "48h"}, "CORE_API_ADMIN_SESSION_MAX_AGE"},
 		"debug in prod":  {map[string]string{"CORE_API_ENV": "production", "CORE_API_LOG_LEVEL": "debug"}, "debug logging"},
 	}
 	for name, tc := range cases {

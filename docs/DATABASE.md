@@ -47,6 +47,8 @@ Control plane must not hold customer business records beyond what billing and ro
 | Version | Table | Notes |
 |---------|-------|-------|
 | 00001 | `organizations` | `id uuid` (UUIDv7, `uuidv7()` from PostgreSQL 18), `slug` (unique, DNS-label format), `display_name` (1–200 chars), `status` (`provisioning`, `active`, `suspended`, `deprovisioning`, `deleted`, `failed`), `created_at`, `updated_at`. Runtime grants: SELECT, INSERT, UPDATE. Schema only; first used by unit 1.8 |
+| 00002 | `platform_admins` | `id` (UUIDv7), `email` (unique, lowercase, 3–254 chars), `password_hash` (must be Argon2id PHC), `status` (`active`, `disabled`), `last_login_at`, timestamps. Runtime grants: SELECT, and UPDATE on `password_hash`, `last_login_at`, `updated_at` only |
+| 00002 | `platform_admin_sessions` | `id` (UUIDv7), `admin_id` → `platform_admins`, `token_hash` (unique, 32-byte SHA-256), `aal` (1 or 2), `created_at`, `last_seen_at`, `idle_expires_at` (≤ `expires_at`), `expires_at`, `revoked_at`, `client_ip` (inet), `user_agent` (≤ 512 chars). Partial index on active sessions per admin. Runtime grants: SELECT, INSERT, and UPDATE on `last_seen_at`, `idle_expires_at`, `revoked_at` only |
 
 ## Connection pool (validated, unit 1.2)
 

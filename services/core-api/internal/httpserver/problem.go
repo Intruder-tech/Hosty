@@ -29,3 +29,9 @@ func writeProblem(w http.ResponseWriter, r *http.Request, status int, detail str
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(p)
 }
+
+// WriteProblem lets domain handlers mounted on the router return the same
+// problem+json shape. The same rules for detail apply.
+func WriteProblem(w http.ResponseWriter, r *http.Request, status int, detail string) {
+	writeProblem(w, r, status, detail)
+}

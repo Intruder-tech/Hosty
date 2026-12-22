@@ -11,10 +11,13 @@ import (
 	"net"
 	"net/http"
 
+	"github.com/go-chi/chi/v5"
+
 	"github.com/Intruder-tech/Hosty/services/core-api/internal/config"
 	"github.com/Intruder-tech/Hosty/services/core-api/internal/database"
 	"github.com/Intruder-tech/Hosty/services/core-api/internal/health"
 	"github.com/Intruder-tech/Hosty/services/core-api/internal/httpserver"
+	"github.com/Intruder-tech/Hosty/services/core-api/internal/identity"
 )
 
 // NewLogger returns the JSON structured logger used by every component.
@@ -38,18 +41,28 @@ func Run(ctx context.Context, cfg config.Config, logger *slog.Logger) error {
 	}
 	defer pool.Close()
 
+	ids, err := identity.NewService(ctx, pool, identity.Options{
+		IdleTimeout: cfg.AdminSessionIdleTimeout,
+		MaxAge:      cfg.AdminSessionMaxAge,
+	}, logger)
+	if err != nil {
+		return err
+	}
+
 	ln, err := net.Listen("tcp", cfg.HTTPAddr)
 	if err != nil {
 		return fmt.Errorf("listen %s: %w", cfg.HTTPAddr, err)
 	}
-	return Serve(ctx, ln, cfg, logger, database.Checker("control_plane_db", pool))
+	return Serve(ctx, ln, cfg, logger, ids.Routes, database.Checker("control_plane_db", pool))
 }
 
 // Serve serves on ln until ctx is cancelled, then marks readiness as draining
-// and shuts down gracefully within cfg.ShutdownTimeout.
-func Serve(ctx context.Context, ln net.Listener, cfg config.Config, logger *slog.Logger, checkers ...health.Checker) error {
+// and shuts down gracefully within cfg.ShutdownTimeout. mount (optional)
+// registers domain routes.
+func Serve(ctx context.Context, ln net.Listener, cfg config.Config, logger *slog.Logger,
+	mount func(chi.Router), checkers ...health.Checker) error {
 	hh := health.New(logger, cfg.ReadinessTimeout, checkers...)
-	srv := httpserver.NewServer(cfg, httpserver.NewRouter(cfg, httpserver.Deps{Logger: logger, Health: hh}), logger)
+	srv := httpserver.NewServer(cfg, httpserver.NewRouter(cfg, httpserver.Deps{Logger: logger, Health: hh, Mount: mount}), logger)
 
 	errc := make(chan error, 1)
 	go func() {

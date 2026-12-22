@@ -34,7 +34,8 @@ Legend: **Not started** · **In progress** · **Implemented** (code exists, not 
 | Local container stack (Docker Engine in WSL2, Compose) | Validated (unit 1.1) |
 | CI (docs, vet, race + integration tests, govulncheck, Compose stack test) | Validated for unit 1.1 (run 51111979134); unit 1.2 jobs verified after push |
 | Control-plane DB, roles, pool, migrations | Validated (unit 1.2) |
-| Authentication / MFA / passkeys | Not started |
+| Authentication (platform admins: Argon2id, sessions, revocation, throttling) | Validated (unit 1.3) |
+| MFA / passkeys | Not started (unit 1.4) |
 | Authorization engine | Not started |
 | Tenant provisioning and routing | Not started |
 | Audit log | Not started |

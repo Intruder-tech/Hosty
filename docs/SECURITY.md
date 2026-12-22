@@ -18,11 +18,24 @@ Platform administrator · Organization owner · Organization administrator · Br
 
 Platform administrator identities live in a separate realm (separate login surface, separate session cookie scope, mandatory phishing-resistant MFA). Proposed: platform admin app served on a separate origin.
 
+## Platform-admin authentication (validated, unit 1.3)
+
+Built in-house on vetted libraries (ADR-019).
+
+- **Passwords:** Argon2id (`golang.org/x/crypto/argon2`, RFC 9106) with m=64 MiB, t=3, p=2, 16-byte salt, PHC string format. Stored parameters outside safe bounds are rejected, so a corrupted row cannot force unbounded memory use. At most 4 hashes run at once (bounded memory under a login flood). A hash with outdated parameters is upgraded at the next successful login.
+- **Password policy:** 15–256 characters (NIST SP 800-63B minimum for single-factor use; MFA arrives in unit 1.4). No composition rules.
+- **Account enumeration:** unknown, disabled and wrong-password logins return the same `401` and do the same Argon2id work (a dummy hash is verified for unknown accounts).
+- **Throttling (in-process, until unit 1.10):** 5 failures per email and 20 per client IP within 15 minutes, then `429`. When the key table is full (10,000 keys) new keys are blocked, so the limiter fails closed. The client IP is the TCP peer; forwarded headers are ignored until a trusted-proxy setting exists.
+- **Sessions:** 256-bit random token. Only its SHA-256 is stored. Idle timeout 30 minutes, which each request extends; absolute lifetime 12 hours (`CORE_API_ADMIN_SESSION_IDLE_TIMEOUT`, `CORE_API_ADMIN_SESSION_MAX_AGE`). Expiry uses database time. Every login creates a new token, so a planted session id cannot be reused (fixation). Each session records its assurance level (`aal` 1 = password, 2 = MFA).
+- **Revocation:** logout, logout-all, password change and disabling an account revoke sessions immediately; sessions of disabled accounts are rejected even if not revoked.
+- **Least privilege:** the runtime role can read admins and create, extend and revoke sessions. It cannot create, enable, rename or delete admins, delete sessions, or change a session's owner or absolute expiry (tested). Accounts are managed with `core-api admin` as the schema owner; passwords come from stdin, never from flags.
+- **Logging:** logs record admin and session ids and a failure reason, never the email, password or token (checked on the live stack).
+
 ## Required controls (implementation phase)
 
 | Control | Phase |
 |---------|-------|
-| Password hashing (Argon2id), session lifecycle, revocation | 1 |
+| Password hashing (Argon2id), session lifecycle, revocation | 1 (done, unit 1.3) |
 | Mandatory MFA for privileged identities (TOTP first, passkeys/WebAuthn) | 1 |
 | RBAC + ABAC, resource-level checks, default deny | 1 |
 | Scoped API tokens, short-lived service credentials | 1 |

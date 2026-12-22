@@ -24,7 +24,7 @@ func TestServeAndGracefulShutdown(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
-	go func() { done <- Serve(ctx, ln, cfg, NewLogger(io.Discard, cfg)) }()
+	go func() { done <- Serve(ctx, ln, cfg, NewLogger(io.Discard, cfg), nil) }()
 
 	url := "http://" + ln.Addr().String() + "/healthz"
 	var resp *http.Response

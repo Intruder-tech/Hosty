@@ -37,6 +37,13 @@ wsl -d Ubuntu --cd . -- docker compose -f infrastructure/docker/compose.yaml dow
 curl http://127.0.0.1:8080/healthz
 ```
 
+Manage platform admins (runs as the schema owner; the password is read from the first line of stdin):
+
+```powershell
+wsl -d Ubuntu --cd . -- docker compose -f infrastructure/docker/compose.yaml run --rm -T core-api-migrate admin create -email ops@example.com
+# actions: create | set-password | disable | enable  (set-password, disable and enable revoke the admin's sessions)
+```
+
 Race-enabled tests (needs cgo, so run in the Linux image):
 
 ```powershell
