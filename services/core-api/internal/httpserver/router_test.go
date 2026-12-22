@@ -21,8 +21,11 @@ import (
 func testRouter(t *testing.T, logs *bytes.Buffer) http.Handler {
 	t.Helper()
 	cfg, err := config.Load(func(k string) (string, bool) {
-		if k == "CORE_API_MAX_BODY_BYTES" {
+		switch k {
+		case "CORE_API_MAX_BODY_BYTES":
 			return "1024", true
+		case "CORE_API_CONTROL_PLANE_DATABASE_URL":
+			return "postgres://u:p@localhost/db", true
 		}
 		return "", false
 	})

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -35,6 +36,15 @@ type Config struct {
 	IdleTimeout       time.Duration
 	ShutdownTimeout   time.Duration
 	ReadinessTimeout  time.Duration
+
+	// ControlPlaneDatabaseURL is the runtime (least-privilege) connection to
+	// the control-plane database. Required. Contains a credential: never log it.
+	ControlPlaneDatabaseURL string
+	// ControlPlaneMigrationURL is the schema-owner connection used only by the
+	// `migrate` command. Optional for the server.
+	ControlPlaneMigrationURL string
+	DBMaxConns               int32
+	DBStatementTimeout       time.Duration
 }
 
 // LookupFunc returns the value of an environment variable and whether it is set.
@@ -58,6 +68,28 @@ func Load(lookup LookupFunc) (Config, error) {
 		IdleTimeout:       p.duration("IDLE_TIMEOUT", 120*time.Second),
 		ShutdownTimeout:   p.duration("SHUTDOWN_TIMEOUT", 20*time.Second),
 		ReadinessTimeout:  p.duration("READINESS_TIMEOUT", 2*time.Second),
+
+		ControlPlaneDatabaseURL:  p.str("CONTROL_PLANE_DATABASE_URL", ""),
+		ControlPlaneMigrationURL: p.str("CONTROL_PLANE_MIGRATION_DATABASE_URL", ""),
+		DBMaxConns:               int32(p.int64("DB_MAX_CONNS", 10)),
+		DBStatementTimeout:       p.duration("DB_STATEMENT_TIMEOUT", 5*time.Second),
+	}
+
+	if cfg.ControlPlaneDatabaseURL == "" {
+		p.fail("CONTROL_PLANE_DATABASE_URL", "is required")
+	} else if msg := validateDatabaseURL(cfg.ControlPlaneDatabaseURL, cfg.Env); msg != "" {
+		p.fail("CONTROL_PLANE_DATABASE_URL", msg)
+	}
+	if cfg.ControlPlaneMigrationURL != "" {
+		if msg := validateDatabaseURL(cfg.ControlPlaneMigrationURL, cfg.Env); msg != "" {
+			p.fail("CONTROL_PLANE_MIGRATION_DATABASE_URL", msg)
+		}
+	}
+	if cfg.DBMaxConns < 1 || cfg.DBMaxConns > 200 {
+		p.fail("DB_MAX_CONNS", "must be between 1 and 200")
+	}
+	if cfg.DBStatementTimeout < 100*time.Millisecond || cfg.DBStatementTimeout > 5*time.Minute {
+		p.fail("DB_STATEMENT_TIMEOUT", "must be between 100ms and 5m")
 	}
 
 	switch cfg.Env {
@@ -91,6 +123,24 @@ func Load(lookup LookupFunc) (Config, error) {
 		return Config{}, errors.Join(p.errs...)
 	}
 	return cfg, nil
+}
+
+// validateDatabaseURL checks shape and transport security without echoing the
+// URL (it contains a password). Outside local and ci, TLS with certificate
+// verification is mandatory.
+func validateDatabaseURL(raw string, env Environment) string {
+	u, err := url.Parse(raw)
+	if err != nil || (u.Scheme != "postgres" && u.Scheme != "postgresql") || u.Host == "" || len(u.Path) < 2 {
+		return "must be a postgres:// URL with host and database name"
+	}
+	if env == EnvStaging || env == EnvProduction {
+		switch u.Query().Get("sslmode") {
+		case "verify-full", "verify-ca":
+		default:
+			return "sslmode=verify-full (or verify-ca) is required outside local and ci"
+		}
+	}
+	return ""
 }
 
 type parser struct {

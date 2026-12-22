@@ -26,9 +26,31 @@ Control plane must not hold customer business records beyond what billing and ro
 
 ## Migrations
 
-- Two migration sets: `database/control-plane/` and `database/tenant-migrations/`. Plain, explicit, forward-only SQL files with version numbers; destructive changes need an approved expand/contract plan.
-- Tenant migrator iterates tenants, records per-tenant version and status (`pending`, `running`, `succeeded`, `failed`) in the control plane, uses an advisory lock per tenant, and never leaves a tenant half-migrated without status.
-- Tool choice: ADR-013 (Pending).
+- **Validated (unit 1.2):** migration sets are embedded in the core-api binary from `services/core-api/migrations/<set>/` (Go `embed` cannot read outside the module, so this replaces the `database/` directory from the proposed layout). Control-plane set: `migrations/controlplane/`. Tenant set: `migrations/tenant/` (unit 1.8).
+- Plain, explicit, **forward-only** SQL files (`NNNNN_description.sql`, `-- +goose Up` only; no Down sections). Never edit a pushed migration; destructive changes need an approved expand/contract plan.
+- Tool: `pressly/goose` v3 Provider API (ADR-013), run by `core-api migrate` with a PostgreSQL session advisory lock, which waits up to 60 s. Concurrent migrators apply each version exactly once (tested). Version history is kept in `goose_db_version`, which the runtime role cannot modify (tested).
+- Privileges: migrations `GRANT` table rights explicitly to group roles (`cp_app_rw`); no `ALTER DEFAULT PRIVILEGES`.
+- Tenant migrator (unit 1.8) iterates tenants with the same function, records per-tenant version and status (`pending`, `running`, `succeeded`, `failed`) in the control plane, and never leaves a tenant half-migrated without status.
+
+## Control-plane roles (validated locally, unit 1.2)
+
+| Role | Login | Purpose |
+|------|-------|---------|
+| `cp_migrator` | yes | Owns `control_plane`; used only by `core-api migrate` (`CORE_API_CONTROL_PLANE_MIGRATION_DATABASE_URL`) |
+| `cp_app_rw` | no | Group role receiving per-table grants from migrations |
+| `cp_app` | yes | Runtime role used by the server (`CORE_API_CONTROL_PLANE_DATABASE_URL`); member of `cp_app_rw`; no DDL, no DELETE on `organizations` |
+
+`PUBLIC` has no rights on the database or `public` schema. Bootstrap: `infrastructure/docker/postgres/init/01-control-plane.sh` (local) — production bootstrap is part of hosting decision D-5.
+
+## Control-plane schema
+
+| Version | Table | Notes |
+|---------|-------|-------|
+| 00001 | `organizations` | `id uuid` (UUIDv7, `uuidv7()` from PostgreSQL 18), `slug` (unique, DNS-label format), `display_name` (1–200 chars), `status` (`provisioning`, `active`, `suspended`, `deprovisioning`, `deleted`, `failed`), `created_at`, `updated_at`. Runtime grants: SELECT, INSERT, UPDATE. Schema only; first used by unit 1.8 |
+
+## Connection pool (validated, unit 1.2)
+
+`pgxpool` per database. Settings: `CORE_API_DB_MAX_CONNS` (default 10), `MinConns` 0, lifetime 30 m, idle 5 m, health check 1 m, connect timeout 5 s. Session settings: `statement_timeout` (`CORE_API_DB_STATEMENT_TIMEOUT`, default 5 s, verified to cancel long queries), `idle_in_transaction_session_timeout` 60 s, `application_name`. The pool connects lazily: the service starts without a database and `/readyz` reports `control_plane_db: fail` until it is reachable. Outside `local`/`ci`, `sslmode=verify-full` or `verify-ca` is mandatory (startup fails otherwise). Connection URLs are never logged or included in errors.
 
 ## Lifecycle operations (implementation Phases 1–2, 9)
 

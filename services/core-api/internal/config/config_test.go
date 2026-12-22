@@ -7,8 +7,55 @@ import (
 	"time"
 )
 
+const testDBURL = "postgres://app:pw@localhost:5432/control_plane?sslmode=disable"
+
+// env returns a lookup over m plus a valid database URL unless m overrides it.
 func env(m map[string]string) LookupFunc {
-	return func(k string) (string, bool) { v, ok := m[k]; return v, ok }
+	return func(k string) (string, bool) {
+		if v, ok := m[k]; ok {
+			return v, true
+		}
+		if k == "CORE_API_CONTROL_PLANE_DATABASE_URL" {
+			return testDBURL, true
+		}
+		return "", false
+	}
+}
+
+func TestDatabaseURLRules(t *testing.T) {
+	cases := map[string]struct {
+		env     map[string]string
+		wantErr string
+	}{
+		"missing":           {map[string]string{"CORE_API_CONTROL_PLANE_DATABASE_URL": ""}, "is required"},
+		"wrong scheme":      {map[string]string{"CORE_API_CONTROL_PLANE_DATABASE_URL": "mysql://a:b@h/db"}, "postgres:// URL"},
+		"no database":       {map[string]string{"CORE_API_CONTROL_PLANE_DATABASE_URL": "postgres://a:b@h"}, "postgres:// URL"},
+		"prod without tls":  {map[string]string{"CORE_API_ENV": "production", "CORE_API_CONTROL_PLANE_DATABASE_URL": "postgres://a:b@h/db?sslmode=require"}, "verify-full"},
+		"bad migration url": {map[string]string{"CORE_API_CONTROL_PLANE_MIGRATION_DATABASE_URL": "nope"}, "CORE_API_CONTROL_PLANE_MIGRATION_DATABASE_URL"},
+		"max conns":         {map[string]string{"CORE_API_DB_MAX_CONNS": "0"}, "CORE_API_DB_MAX_CONNS"},
+		"prod verify-full":  {map[string]string{"CORE_API_ENV": "production", "CORE_API_CONTROL_PLANE_DATABASE_URL": "postgres://a:b@h/db?sslmode=verify-full"}, ""},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			_, err := Load(env(tc.env))
+			if tc.wantErr == "" {
+				if err != nil {
+					t.Fatalf("unexpected error: %v", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("want error containing %q, got %v", tc.wantErr, err)
+			}
+		})
+	}
+}
+
+func TestDatabaseURLNeverEchoed(t *testing.T) {
+	_, err := Load(env(map[string]string{"CORE_API_CONTROL_PLANE_DATABASE_URL": "mysql://user:hunter2@h/db"}))
+	if err == nil || strings.Contains(err.Error(), "hunter2") {
+		t.Fatalf("credential leaked or no error: %v", err)
+	}
 }
 
 func TestLoadDefaults(t *testing.T) {
@@ -19,18 +66,20 @@ func TestLoadDefaults(t *testing.T) {
 	if cfg.Env != EnvLocal || cfg.HTTPAddr != ":8080" || cfg.LogLevel != slog.LevelInfo {
 		t.Fatalf("unexpected defaults: %+v", cfg)
 	}
-	if cfg.MaxBodyBytes != 1<<20 || cfg.ShutdownTimeout != 20*time.Second {
+	if cfg.MaxBodyBytes != 1<<20 || cfg.ShutdownTimeout != 20*time.Second ||
+		cfg.DBMaxConns != 10 || cfg.DBStatementTimeout != 5*time.Second || cfg.ControlPlaneDatabaseURL != testDBURL {
 		t.Fatalf("unexpected defaults: %+v", cfg)
 	}
 }
 
 func TestLoadOverrides(t *testing.T) {
 	cfg, err := Load(env(map[string]string{
-		"CORE_API_ENV":              "staging",
-		"CORE_API_HTTP_ADDR":        "127.0.0.1:9090",
-		"CORE_API_LOG_LEVEL":        "warn",
-		"CORE_API_MAX_BODY_BYTES":   "4096",
-		"CORE_API_SHUTDOWN_TIMEOUT": "3s",
+		"CORE_API_ENV":                        "staging",
+		"CORE_API_CONTROL_PLANE_DATABASE_URL": "postgres://app:pw@db.internal:5432/control_plane?sslmode=verify-full",
+		"CORE_API_HTTP_ADDR":                  "127.0.0.1:9090",
+		"CORE_API_LOG_LEVEL":                  "warn",
+		"CORE_API_MAX_BODY_BYTES":             "4096",
+		"CORE_API_SHUTDOWN_TIMEOUT":           "3s",
 	}))
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)

@@ -23,7 +23,8 @@ Legend: **Not started** · **In progress** · **Implemented** (code exists, not 
 
 | Unit | Status | Evidence |
 |------|--------|----------|
-| 1.1 core-api skeleton, CI, Docker | Validated | `go test` / `go test -race` pass; govulncheck clean; container healthy; endpoints verified with curl |
+| 1.1 core-api skeleton, CI, Docker | Validated | `go test` / `go test -race` pass; govulncheck clean; container healthy; endpoints verified with curl; CI run 51111979134 green |
+| 1.2 PostgreSQL + control-plane migrations | Validated | 15 integration tests (Windows + Linux race); live stack from empty volume; readiness flips with DB state |
 
 ## Platform capabilities
 
@@ -31,8 +32,8 @@ Legend: **Not started** · **In progress** · **Implemented** (code exists, not 
 |-----------|--------|
 | core-api service (HTTP skeleton, health, middleware) | Validated (unit 1.1) |
 | Local container stack (Docker Engine in WSL2, Compose) | Validated (unit 1.1) |
-| CI (docs, vet, race tests, govulncheck, image smoke test) | Implemented — first run verified after push |
-| Control-plane DB + migrations | Not started |
+| CI (docs, vet, race + integration tests, govulncheck, Compose stack test) | Validated for unit 1.1 (run 51111979134); unit 1.2 jobs verified after push |
+| Control-plane DB, roles, pool, migrations | Validated (unit 1.2) |
 | Authentication / MFA / passkeys | Not started |
 | Authorization engine | Not started |
 | Tenant provisioning and routing | Not started |
@@ -49,7 +50,7 @@ Legend: **Not started** · **In progress** · **Implemented** (code exists, not 
 
 ## Known limitations
 
-- Only the core-api HTTP skeleton exists; everything else beyond ADR-001..010, 017, 018 is Proposed.
+- Only the core-api HTTP skeleton and control-plane database layer exist; everything else beyond ADR-001..010, 017, 018 is Proposed.
 - `go test -race` needs cgo, unavailable on the Windows host; it runs in CI and in the Linux container instead.
 - `.wslconfig` `instanceIdleTimeout=-1` takes effect after the next WSL restart; until then a `wsl` process must stay open for containers to keep running.
 - Repository is inside a OneDrive-synced folder (ADR-016).

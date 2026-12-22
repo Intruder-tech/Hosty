@@ -82,13 +82,17 @@ const SECRET_PATTERNS = [
   [/\bgh[pousr]_[A-Za-z0-9]{36,}\b/, 'GitHub token'],
   [/\bsk-[A-Za-z0-9_-]{32,}\b/, 'API secret key'],
   [/\bxox[abposr]-[A-Za-z0-9-]{10,}\b/, 'Slack token'],
-  [/postgres(ql)?:\/\/[^:\s/]+:[^@\s]+@/, 'database URL with password'],
+  [/postgres(ql)?:\/\/[^:\s/]+:(?!\$\{)[^@\s]+@/, 'database URL with password', /_test\.go$/],
 ];
 const self = fileURLToPath(import.meta.url);
 for (const abs of files) {
   if (abs === self) continue;
   const text = readFileSync(abs, 'utf8');
-  for (const [re, label] of SECRET_PATTERNS) {
+  // Optional third element: file pattern exempt from that rule (e.g. test
+  // fixtures with dummy credentials). Compose-style ${VAR} placeholders are
+  // excluded by the regex itself.
+  for (const [re, label, exempt] of SECRET_PATTERNS) {
+    if (exempt && exempt.test(abs)) continue;
     if (re.test(text)) fail(`possible secret (${label}) in ${relative(root, abs)}`);
   }
 }

@@ -31,6 +31,6 @@ Status: **Proposed** conventions. No endpoints exist yet.
 | Endpoint | Status | Notes |
 |----------|--------|-------|
 | `GET /healthz` | Validated (unit 1.1) | `200 {"status":"ok"}`; no dependency checks |
-| `GET /readyz` | Validated (unit 1.1) | `200` when all checks pass; `503 {"status":"fail","checks":{name:"fail"}}` on failure or `{"status":"draining"}` during shutdown. Check errors are logged, never returned |
+| `GET /readyz` | Validated (units 1.1, 1.2) | Checks: `control_plane_db` (pool ping). `200` when all checks pass; `503 {"status":"fail","checks":{name:"fail"}}` on failure or `{"status":"draining"}` during shutdown. Check errors are logged, never returned |
 
 Behaviour common to all routes (validated in unit 1.1): server-generated `X-Request-Id` (client value ignored); security headers (`nosniff`, `X-Frame-Options: DENY`, `no-referrer`, `no-store`, restrictive CSP); body cap `CORE_API_MAX_BODY_BYTES` → `413`; unknown route `404` and wrong method `405` as `application/problem+json` with `request_id`; panics → `500` problem without internal detail.

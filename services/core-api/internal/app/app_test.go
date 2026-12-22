@@ -12,7 +12,7 @@ import (
 )
 
 func TestServeAndGracefulShutdown(t *testing.T) {
-	cfg, err := config.Load(func(string) (string, bool) { return "", false })
+	cfg, err := config.Load(testEnv)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -63,9 +63,17 @@ func TestRunFailsOnBusyPort(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer ln.Close()
-	cfg, _ := config.Load(func(string) (string, bool) { return "", false })
+	cfg, _ := config.Load(testEnv)
 	cfg.HTTPAddr = ln.Addr().String()
 	if err := Run(context.Background(), cfg, NewLogger(io.Discard, cfg)); err == nil {
 		t.Fatal("expected listen error on busy port")
 	}
+}
+
+func testEnv(k string) (string, bool) {
+	if k == "CORE_API_CONTROL_PLANE_DATABASE_URL" {
+		// Unreachable address: the pool connects lazily, so serving still works.
+		return "postgres://core_api@127.0.0.1:1/control_plane?sslmode=disable", true
+	}
+	return "", false
 }

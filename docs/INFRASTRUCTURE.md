@@ -10,6 +10,20 @@ Status: **Proposed**. Nothing provisioned. No production deployment without expl
 - Images pinned by version tag (digest pinning in Phase 9).
 - Config via environment variables; `.env.example` documents names only.
 
+### Local stack (unit 1.2)
+
+| Service | Image | Role |
+|---------|-------|------|
+| `postgres` | `postgres:18.7-alpine` | Control-plane database; data in volume `pgdata`; read-only root FS with tmpfs for socket and `/tmp`; bootstrap script creates roles and `control_plane` |
+| `core-api-migrate` | core-api image, `migrate` command | One-shot job; runs migrations as `cp_migrator`; must exit 0 before `core-api` starts |
+| `core-api` | core-api image | Server as runtime role `cp_app` |
+
+First-time setup: create `infrastructure/docker/.env` from `infrastructure/docker/.env.example` with random values. For example, from WSL: `for k in POSTGRES_PASSWORD CP_MIGRATOR_PASSWORD CP_APP_PASSWORD; do echo "$k=$(openssl rand -hex 24)"; done > infrastructure/docker/.env`. The file is git-ignored. The bootstrap script runs only on an empty volume; after changing passwords, recreate the volume (`down -v`) — this deletes local data.
+
+Integration tests use `CORE_API_TEST_DATABASE_URL` (a role able to create databases and roles). They create and drop throwaway `test_*` databases and `app_*` roles and are skipped when the variable is unset. CI uses an ephemeral trust-auth PostgreSQL service.
+
+> On Windows, `wsl.exe` re-parses command lines; run multi-step Docker commands from a script file (`wsl -d Ubuntu -- bash script.sh`) instead of inline `bash -c` with `$VARS`.
+
 ### Commands (Windows, from repository root)
 
 ```powershell
@@ -43,7 +57,8 @@ India region required. Candidates to evaluate: AWS (Mumbai, Hyderabad), Azure (C
 
 - `docs`: runs `node scripts/check-docs.mjs`.
 - `core-api`: `gofmt`, `go vet`, `go test -race`, `govulncheck`.
-- `core-api-image`: builds the image, then smoke-tests `/healthz` on a read-only, capability-dropped container.
+- `core-api`, continued: integration tests against an ephemeral PostgreSQL 18.7 service container.
+- `compose-stack`: generates throwaway passwords, starts the full Compose stack with `--wait`, and checks that `/readyz` reports `control_plane_db: ok`.
 
 Workflow token is read-only, actions are pinned to commit SHAs and checkout does not persist credentials.
 

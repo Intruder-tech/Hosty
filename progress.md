@@ -2,7 +2,7 @@
 
 Single-page progress tracker. **Updated at the end of every logical unit and every phase** as a mandatory step of the development loop (see `CLAUDE.md` → "Progress tracking"). Detailed per-capability status: `docs/IMPLEMENTATION_STATUS.md`.
 
-Last updated: 2026-12-22 · Current phase: **Phase 1 in progress** · Next: **unit 1.2 (PostgreSQL + control-plane migrations)**
+Last updated: 2026-12-22 · Current phase: **Phase 1 in progress** · Next: **unit 1.3 (platform-admin authentication + sessions)**
 
 ## Phase overview
 
@@ -29,8 +29,8 @@ Phase 1 units (from `docs/ROADMAP.md`):
 | Unit | Scope | Status |
 |------|-------|--------|
 | 1.1 | core-api skeleton, config, logging, health, CI, Docker image + Compose | Complete (pushed) |
-| 1.2 | PostgreSQL + control-plane migrations | Next |
-| 1.3 | Platform-admin authentication + sessions | Not started |
+| 1.2 | PostgreSQL + control-plane migrations | Complete (pushed) |
+| 1.3 | Platform-admin authentication + sessions | Next — needs decision D-4 |
 | 1.4 | MFA (TOTP, passkeys) | Not started |
 | 1.5 | Authorization core (default deny) | Not started |
 | 1.6 | Tamper-evident audit log | Not started |
@@ -53,7 +53,7 @@ Resolved: B-1 remote authorized (`https://github.com/Intruder-tech/Hosty.git`, `
 |---|----------|-----------|
 | D-1 | Approve proposed ADR-011..016 (`docs/DECISIONS.md`) | Unit 1.1 |
 | D-2 | Move repo out of OneDrive (ADR-016) | Before unit 1.1 (recommended) |
-| D-3 | Migration tool (ADR-013) | Unit 1.2 |
+| D-3 | Confirm migration tool: goose v3 implemented in unit 1.2 (ADR-013) | Owner review |
 | D-4 | Identity approach: build on vetted libraries vs adopt identity server (e.g. Ory Kratos, Zitadel, Keycloak) | Unit 1.3 |
 | D-5 | Production hosting provider and India region | Phase 2 (before staging) |
 | D-6 | AI model providers approved per data class and region | Phase 3 |
@@ -79,3 +79,12 @@ Resolved: B-1 remote authorized (`https://github.com/Intruder-tech/Hosty.git`, `
 - Unit 1.1: `services/core-api` (Go, chi v5.5.0) with validated env config, JSON `slog` logging, server-generated request ids, security headers, body cap, server timeouts, panic recovery, RFC 9457 errors, `/healthz` and `/readyz`, graceful shutdown with readiness draining; Dockerfile (distroless, non-root), Compose file, `go.work`, `.env.example`, GitHub Actions CI.
 - Security fix: `govulncheck` found stdlib vulnerabilities in Go 1.26.5 (GO-2026-7049/7051/7052, fixed in 1.26.12); toolchain pinned to `go1.26.12` (ADR-018). Rescan: no vulnerabilities.
 - Verified: `go vet`, `go test` (Windows) and `go test -race` (Linux container) pass; container healthy; `/healthz`, `/readyz`, 404 problem response and security headers confirmed from Windows via `curl`; SIGTERM shutdown logged `shutdown complete`; invalid config exits with code 2 and lists every error.
+
+### 2026-12-22 — Unit 1.2
+
+- PostgreSQL 18.7 (Compose) with role separation: `cp_migrator` (schema owner, migrate only), `cp_app` (runtime, member of group role `cp_app_rw`), no PUBLIC rights. Passwords from git-ignored `infrastructure/docker/.env`.
+- `pgxpool` with bounded connections, 5 s statement timeout, idle-in-transaction timeout, lazy connect; `/readyz` check `control_plane_db`. TLS verification is mandatory for database URLs outside local/ci.
+- goose v3 migrations embedded in the binary, `core-api migrate` command with advisory lock; first migration `00001_create_organizations` (UUIDv7 keys, constraints, SELECT/INSERT/UPDATE grant only).
+- Compose: `postgres` → `core-api-migrate` (one-shot) → `core-api`. CI: integration tests against a PostgreSQL service; full Compose stack job checks `/readyz`.
+- Verified: 15 integration tests pass on Windows and with `-race` on Linux (idempotent re-run; 4 concurrent migrators apply each version once; runtime role denied DELETE, DDL, DROP and `goose_db_version` writes; constraints and UUIDv7 enforced; statement timeout cancels queries; readiness 503 when DB down, 200 when up). Live stack from an empty volume: bootstrap, migrate, healthy; stop/start postgres flips `/readyz` 200 → 503 → 200; re-running migrate applies 0. govulncheck clean. Test databases and roles cleaned up.
+- Fixes during the loop: `.dockerignore` omitted `migrations/` (image build failed); docs-check secret rule now ignores `${VAR}` placeholders and `_test.go` fixtures, and still catches a real DB URL (negative test).

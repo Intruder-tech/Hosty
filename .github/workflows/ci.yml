@@ -31,6 +31,18 @@ jobs:
     defaults:
       run:
         working-directory: services/core-api
+    services:
+      postgres:
+        image: postgres:18.7-alpine
+        env:
+          # Ephemeral CI-only server: trust auth avoids storing any credential.
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s --health-timeout 3s --health-retries 20
+    env:
+      CORE_API_TEST_DATABASE_URL: postgres://postgres@localhost:5432/postgres?sslmode=disable
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -46,7 +58,7 @@ jobs:
       - name: govulncheck
         run: go run golang.org/x/vuln/cmd/govulncheck@latest ./...
 
-  core-api-image:
+  compose-stack:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     needs: core-api
@@ -54,10 +66,18 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Build image
-        run: docker build -t hosty/core-api:ci services/core-api
-      - name: Smoke test container
+      - name: Generate throwaway credentials
         run: |
-          docker run -d --name core-api --read-only --cap-drop ALL -p 127.0.0.1:8080:8080 hosty/core-api:ci
-          for i in $(seq 1 30); do curl -fsS http://127.0.0.1:8080/healthz && exit 0; sleep 1; done
-          docker logs core-api; exit 1
+          for k in POSTGRES_PASSWORD CP_MIGRATOR_PASSWORD CP_APP_PASSWORD; do
+            echo "$k=$(openssl rand -hex 24)"
+          done > infrastructure/docker/.env
+      - name: Start stack (postgres, migrate, core-api)
+        run: docker compose -f infrastructure/docker/compose.yaml up -d --build --wait --wait-timeout 180
+      - name: Readiness includes control-plane database
+        run: |
+          body=$(curl -fsS http://127.0.0.1:8080/readyz)
+          echo "$body"
+          echo "$body" | grep -q '"control_plane_db":"ok"'
+      - name: Logs on failure
+        if: failure()
+        run: docker compose -f infrastructure/docker/compose.yaml logs

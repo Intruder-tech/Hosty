@@ -12,6 +12,7 @@ import (
 	"net/http"
 
 	"github.com/Intruder-tech/Hosty/services/core-api/internal/config"
+	"github.com/Intruder-tech/Hosty/services/core-api/internal/database"
 	"github.com/Intruder-tech/Hosty/services/core-api/internal/health"
 	"github.com/Intruder-tech/Hosty/services/core-api/internal/httpserver"
 )
@@ -22,13 +23,26 @@ func NewLogger(w io.Writer, cfg config.Config) *slog.Logger {
 		With("service", "core-api", "env", string(cfg.Env))
 }
 
-// Run listens on cfg.HTTPAddr and serves until ctx is cancelled.
-func Run(ctx context.Context, cfg config.Config, logger *slog.Logger, checkers ...health.Checker) error {
+// Run opens the control-plane pool, listens on cfg.HTTPAddr and serves until
+// ctx is cancelled. The pool connects lazily: an unavailable database makes
+// readiness fail rather than preventing startup.
+func Run(ctx context.Context, cfg config.Config, logger *slog.Logger) error {
+	pool, err := database.NewPool(ctx, database.PoolConfig{
+		URL:              cfg.ControlPlaneDatabaseURL,
+		MaxConns:         cfg.DBMaxConns,
+		StatementTimeout: cfg.DBStatementTimeout,
+		ApplicationName:  "core-api",
+	})
+	if err != nil {
+		return fmt.Errorf("control-plane pool: %w", err)
+	}
+	defer pool.Close()
+
 	ln, err := net.Listen("tcp", cfg.HTTPAddr)
 	if err != nil {
 		return fmt.Errorf("listen %s: %w", cfg.HTTPAddr, err)
 	}
-	return Serve(ctx, ln, cfg, logger, checkers...)
+	return Serve(ctx, ln, cfg, logger, database.Checker("control_plane_db", pool))
 }
 
 // Serve serves on ln until ctx is cancelled, then marks readiness as draining

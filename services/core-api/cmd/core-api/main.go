@@ -8,7 +8,9 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
+	"log/slog"
 	"net"
 	"net/http"
 	"os"
@@ -16,8 +18,12 @@ import (
 	"syscall"
 	"time"
 
+	_ "github.com/jackc/pgx/v5/stdlib" // registers the "pgx" database/sql driver
+
 	"github.com/Intruder-tech/Hosty/services/core-api/internal/app"
 	"github.com/Intruder-tech/Hosty/services/core-api/internal/config"
+	"github.com/Intruder-tech/Hosty/services/core-api/internal/migrate"
+	"github.com/Intruder-tech/Hosty/services/core-api/migrations"
 )
 
 func main() {
@@ -35,10 +41,41 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
+	if len(os.Args) > 1 && os.Args[1] == "migrate" {
+		os.Exit(runMigrate(ctx, cfg, logger))
+	}
+	if len(os.Args) > 1 {
+		fmt.Fprintf(os.Stderr, "unknown command %q (want: healthcheck, migrate, or none)\n", os.Args[1])
+		os.Exit(2)
+	}
+
 	if err := app.Run(ctx, cfg, logger); err != nil {
 		logger.Error("core-api stopped with error", "error", err.Error())
 		os.Exit(1)
 	}
+}
+
+// runMigrate applies control-plane migrations using the schema-owner URL.
+func runMigrate(ctx context.Context, cfg config.Config, logger *slog.Logger) int {
+	if cfg.ControlPlaneMigrationURL == "" {
+		logger.Error("CORE_API_CONTROL_PLANE_MIGRATION_DATABASE_URL is required for migrate")
+		return 2
+	}
+	db, err := sql.Open("pgx", cfg.ControlPlaneMigrationURL)
+	if err != nil {
+		logger.Error("open migration connection failed")
+		return 1
+	}
+	defer db.Close()
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
+	defer cancel()
+	res, err := migrate.Up(ctx, db, migrations.ControlPlane(), logger)
+	if err != nil {
+		logger.Error("control-plane migration failed", "error", err.Error())
+		return 1
+	}
+	logger.Info("control-plane migrations complete", "applied", len(res.Applied), "version", res.Version)
+	return 0
 }
 
 // healthcheck returns 0 when the local server answers /healthz with 200.

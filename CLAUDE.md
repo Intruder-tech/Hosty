@@ -70,13 +70,15 @@ docs/                     architecture, security, database, API, AI, workflows, 
                           frontend, billing, infrastructure, roadmap, status, decisions, threat model
 infrastructure/docker/    compose.yaml (local stack)
 scripts/                  check-docs.mjs (documentation integrity check)
-services/core-api/        Go modular monolith (cmd/core-api, internal/{app,config,health,httpserver})
+services/core-api/        Go modular monolith (cmd/core-api, internal/{app,config,database,health,httpserver,migrate,testdb}, migrations/)
 ```
 
 ## Commands
 
 - Docs check: `node scripts/check-docs.mjs`
 - core-api (from `services/core-api`): `gofmt -l .`, `go vet ./...`, `go test -count=1 ./...`, `go run golang.org/x/vuln/cmd/govulncheck@latest ./...`
+- Integration tests: set `CORE_API_TEST_DATABASE_URL` (see `.env.example`) with the Compose stack running; without it they are skipped.
+- Migrations: add `services/core-api/migrations/<set>/NNNNN_name.sql` (forward-only, explicit GRANTs); never edit a pushed migration.
 - Race tests and Docker commands: see `docs/INFRASTRUCTURE.md` (Docker runs inside WSL: prefix with `wsl -d Ubuntu --cd . --`).
 
 ## Environment notes
