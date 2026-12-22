@@ -27,6 +27,8 @@ Status values: **Approved** (binding; change requires explicit owner approval), 
 | ADR-014 | Authorization behind a Go `Authorizer` interface; first implementation in-process RBAC/ABAC with default-deny, OPA evaluated as a later implementation. | Proposed | Keeps policy enforcement centralized without introducing OPA before it is needed. |
 | ADR-015 | Tamper-evident audit log via per-tenant hash chain (each entry stores the hash of the previous entry) plus periodic anchoring in the control plane. | Proposed | Detects modification or deletion without external dependencies. |
 | ADR-016 | Move the repository out of the OneDrive-synced folder before Phase 1. | Proposed | OneDrive sync can corrupt `.git`, lock files and `node_modules`; sync is not a backup for git. |
+| ADR-017 | Local containers run on Docker Engine (Ubuntu `docker.io` + `docker-compose-v2` packages) inside WSL2, not Docker Desktop. Compose files stay engine-agnostic. | Approved (owner delegated the Docker choice, 2026-12-22) | No Windows admin install, reboot or Docker Desktop licence terms; requires WSL `instanceIdleTimeout=-1` so the engine keeps running. |
+| ADR-018 | Go toolchain pinned per module with the `toolchain` directive (currently `go1.26.12`) and the matching `golang` image tag; bumped whenever `govulncheck` reports a fixed stdlib vulnerability. | Approved (security fix, 2026-12-22) | Local, CI and container builds use the same patched standard library. |
 
 ## Change procedure
 

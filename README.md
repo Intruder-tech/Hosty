@@ -2,7 +2,7 @@
 
 Multi-tenant platform for deploying and governing an AI workforce. Healthcare is the first industry module.
 
-**Status:** Phase 0 (architecture foundation). No application code yet. See [`progress.md`](progress.md).
+**Status:** Phase 1 (core backend foundation) in progress. core-api HTTP skeleton, CI and local Docker stack are in place. See [`progress.md`](progress.md).
 
 ## Documentation
 

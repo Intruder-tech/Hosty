@@ -54,7 +54,8 @@ DISCOVER → PLAN → VALIDATE → IMPLEMENT → TEST → SECURITY REVIEW → FI
 
 ## Git
 
-- Branch: `main` (local). Remote: **not authorized yet** — do not push until the owner provides repository URL and branch, then record them here.
+- Authorized remote: `origin` = `https://github.com/Intruder-tech/Hosty.git`, branch `main` (authorized 2026-12-22). The repository is **public**: never push secrets, customer data or anything not meant to be public.
+- Verify every push with `git ls-remote origin main` and check the CI run (`gh run list --limit 1`).
 - Conventional commits: `feat:`, `fix:`, `docs:`, `test:`, `chore:`, `refactor:`, `ci:`.
 - Never commit `.env*` (except `.env.example`), `.claude/settings.local.json`, credentials, keys or customer data.
 
@@ -63,18 +64,23 @@ DISCOVER → PLAN → VALIDATE → IMPLEMENT → TEST → SECURITY REVIEW → FI
 Target layout in directive §6 / `docs/ARCHITECTURE.md`. Directories are created only when their unit starts (ADR-011, proposed). Current contents:
 
 ```text
-CLAUDE.md  README.md  progress.md
-docs/      architecture, security, database, API, AI, workflows, modules, frontend,
-           billing, infrastructure, roadmap, status, decisions, threat model
-scripts/   check-docs.mjs (documentation integrity check)
+CLAUDE.md  README.md  progress.md  go.work  .env.example
+.github/workflows/ci.yml
+docs/                     architecture, security, database, API, AI, workflows, modules,
+                          frontend, billing, infrastructure, roadmap, status, decisions, threat model
+infrastructure/docker/    compose.yaml (local stack)
+scripts/                  check-docs.mjs (documentation integrity check)
+services/core-api/        Go modular monolith (cmd/core-api, internal/{app,config,health,httpserver})
 ```
 
 ## Commands
 
 - Docs check: `node scripts/check-docs.mjs`
+- core-api (from `services/core-api`): `gofmt -l .`, `go vet ./...`, `go test -count=1 ./...`, `go run golang.org/x/vuln/cmd/govulncheck@latest ./...`
+- Race tests and Docker commands: see `docs/INFRASTRUCTURE.md` (Docker runs inside WSL: prefix with `wsl -d Ubuntu --cd . --`).
 
 ## Environment notes
 
-- Windows 11; Go 1.26.5, Node 24.13.0, Python 3.14.2 via `py` (no `python` alias), Git 2.52.
-- Docker and PostgreSQL not installed (blocker for unit 1.2).
+- Windows 11; Go toolchain go1.26.12 (auto-selected by `toolchain` directive; system Go is 1.26.5), Node 24.13.0, Python 3.14.2 via `py`, Git 2.52.
+- Docker Engine 29.1.3 + Compose 2.40.3 inside WSL2 Ubuntu (ADR-017). No native PostgreSQL; use the Compose stack.
 - Repo is under OneDrive; moving it out is recommended (ADR-016).

@@ -1,0 +1,73 @@
+package config
+
+import (
+	"log/slog"
+	"strings"
+	"testing"
+	"time"
+)
+
+func env(m map[string]string) LookupFunc {
+	return func(k string) (string, bool) { v, ok := m[k]; return v, ok }
+}
+
+func TestLoadDefaults(t *testing.T) {
+	cfg, err := Load(env(nil))
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if cfg.Env != EnvLocal || cfg.HTTPAddr != ":8080" || cfg.LogLevel != slog.LevelInfo {
+		t.Fatalf("unexpected defaults: %+v", cfg)
+	}
+	if cfg.MaxBodyBytes != 1<<20 || cfg.ShutdownTimeout != 20*time.Second {
+		t.Fatalf("unexpected defaults: %+v", cfg)
+	}
+}
+
+func TestLoadOverrides(t *testing.T) {
+	cfg, err := Load(env(map[string]string{
+		"CORE_API_ENV":              "staging",
+		"CORE_API_HTTP_ADDR":        "127.0.0.1:9090",
+		"CORE_API_LOG_LEVEL":        "warn",
+		"CORE_API_MAX_BODY_BYTES":   "4096",
+		"CORE_API_SHUTDOWN_TIMEOUT": "3s",
+	}))
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if cfg.Env != EnvStaging || cfg.HTTPAddr != "127.0.0.1:9090" || cfg.LogLevel != slog.LevelWarn ||
+		cfg.MaxBodyBytes != 4096 || cfg.ShutdownTimeout != 3*time.Second {
+		t.Fatalf("overrides not applied: %+v", cfg)
+	}
+}
+
+func TestLoadRejectsInvalid(t *testing.T) {
+	cases := map[string]struct {
+		env  map[string]string
+		want string
+	}{
+		"unknown env":    {map[string]string{"CORE_API_ENV": "prod"}, "CORE_API_ENV"},
+		"bad addr":       {map[string]string{"CORE_API_HTTP_ADDR": "8080"}, "CORE_API_HTTP_ADDR"},
+		"bad level":      {map[string]string{"CORE_API_LOG_LEVEL": "loud"}, "CORE_API_LOG_LEVEL"},
+		"body not int":   {map[string]string{"CORE_API_MAX_BODY_BYTES": "1MB"}, "CORE_API_MAX_BODY_BYTES"},
+		"body too small": {map[string]string{"CORE_API_MAX_BODY_BYTES": "10"}, "CORE_API_MAX_BODY_BYTES"},
+		"bad duration":   {map[string]string{"CORE_API_READ_TIMEOUT": "fast"}, "CORE_API_READ_TIMEOUT"},
+		"zero duration":  {map[string]string{"CORE_API_IDLE_TIMEOUT": "0s"}, "CORE_API_IDLE_TIMEOUT"},
+		"debug in prod":  {map[string]string{"CORE_API_ENV": "production", "CORE_API_LOG_LEVEL": "debug"}, "debug logging"},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			_, err := Load(env(tc.env))
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("want error containing %q, got %v", tc.want, err)
+			}
+		})
+	}
+}
+
+func TestLoadReportsAllErrors(t *testing.T) {
+	_, err := Load(env(map[string]string{"CORE_API_ENV": "x", "CORE_API_LOG_LEVEL": "y"}))
+	if err == nil || !strings.Contains(err.Error(), "CORE_API_ENV") || !strings.Contains(err.Error(), "CORE_API_LOG_LEVEL") {
+		t.Fatalf("expected both errors, got %v", err)
+	}
+}

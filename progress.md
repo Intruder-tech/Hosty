@@ -2,14 +2,14 @@
 
 Single-page progress tracker. **Updated at the end of every logical unit and every phase** as a mandatory step of the development loop (see `CLAUDE.md` → "Progress tracking"). Detailed per-capability status: `docs/IMPLEMENTATION_STATUS.md`.
 
-Last updated: 2026-12-22 · Current phase: **Phase 0 complete (local)** · Next: **Phase 1, unit 1.1 — awaiting approval**
+Last updated: 2026-12-22 · Current phase: **Phase 1 in progress** · Next: **unit 1.2 (PostgreSQL + control-plane migrations)**
 
 ## Phase overview
 
 | Phase | Name | Status | Completed | Commit |
 |-------|------|--------|-----------|--------|
-| 0 | Repository and architecture foundation | Complete (local), push blocked | 2026-12-22 | see `git log --oneline -- progress.md` |
-| 1 | Core backend foundation | Not started — awaiting approval | — | — |
+| 0 | Repository and architecture foundation | Complete (pushed) | 2026-12-22 | `15f8fd4` |
+| 1 | Core backend foundation | In progress (approved 2026-12-22) | — | per unit, see `git log` |
 | 2 | Administration | Not started | — | — |
 | 3 | AI runtime | Not started | — | — |
 | 4 | Communication | Not started | — | — |
@@ -28,8 +28,8 @@ Phase 1 units (from `docs/ROADMAP.md`):
 
 | Unit | Scope | Status |
 |------|-------|--------|
-| 1.1 | core-api skeleton, config, logging, health, CI | Proposed next |
-| 1.2 | PostgreSQL + control-plane migrations | Blocked: Docker/PostgreSQL not installed |
+| 1.1 | core-api skeleton, config, logging, health, CI, Docker image + Compose | Complete (pushed) |
+| 1.2 | PostgreSQL + control-plane migrations | Next |
 | 1.3 | Platform-admin authentication + sessions | Not started |
 | 1.4 | MFA (TOTP, passkeys) | Not started |
 | 1.5 | Authorization core (default deny) | Not started |
@@ -43,8 +43,9 @@ Phase 1 units (from `docs/ROADMAP.md`):
 
 | # | Blocker | Affects | Needed from |
 |---|---------|---------|-------------|
-| B-1 | No authorized git remote/branch | Push for every phase | Owner: repository URL + branch |
-| B-2 | Docker / PostgreSQL not installed locally | Unit 1.2 onward | Owner: install Docker Desktop, Podman, or native PostgreSQL |
+| — | None open | — | — |
+
+Resolved: B-1 remote authorized (`https://github.com/Intruder-tech/Hosty.git`, `main`) · B-2 Docker Engine installed in WSL2 (ADR-017).
 
 ## Open decisions
 
@@ -70,3 +71,11 @@ Phase 1 units (from `docs/ROADMAP.md`):
 - Created `docs/` (15 documents), root `CLAUDE.md`, `README.md`, `progress.md`, `.gitignore`, `.gitattributes`, `scripts/check-docs.mjs`.
 - Recorded ADR-001..010 (approved) and ADR-011..016 (proposed).
 - Initialized git repository on branch `main`; committed locally. Push not performed (no authorized remote).
+
+### 2026-12-22 — Phase 1 start, unit 1.1
+
+- Owner authorized remote `https://github.com/Intruder-tech/Hosty.git` (public repository); Phase 0 commit `15f8fd4` pushed to `main`.
+- Docker (delegated to engineering): Docker Engine 29.1.3 + Compose 2.40.3 installed in WSL2 Ubuntu 26.04; `.wslconfig` `instanceIdleTimeout=-1` added (ADR-017).
+- Unit 1.1: `services/core-api` (Go, chi v5.5.0) with validated env config, JSON `slog` logging, server-generated request ids, security headers, body cap, server timeouts, panic recovery, RFC 9457 errors, `/healthz` and `/readyz`, graceful shutdown with readiness draining; Dockerfile (distroless, non-root), Compose file, `go.work`, `.env.example`, GitHub Actions CI.
+- Security fix: `govulncheck` found stdlib vulnerabilities in Go 1.26.5 (GO-2026-7049/7051/7052, fixed in 1.26.12); toolchain pinned to `go1.26.12` (ADR-018). Rescan: no vulnerabilities.
+- Verified: `go vet`, `go test` (Windows) and `go test -race` (Linux container) pass; container healthy; `/healthz`, `/readyz`, 404 problem response and security headers confirmed from Windows via `curl`; SIGTERM shutdown logged `shutdown complete`; invalid config exits with code 2 and lists every error.

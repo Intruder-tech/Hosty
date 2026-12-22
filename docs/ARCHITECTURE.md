@@ -9,7 +9,7 @@ Current state: **nothing implemented**. This document is the target architecture
 - Repository was empty except `.claude/settings.local.json` (local tooling config, git-ignored).
 - No existing code, dependencies, contracts or technical debt.
 - Local toolchain detected: Go 1.26.5, Node.js 24.13.0, npm 11.6.2, Python 3.14.2 (`py` launcher; `python` alias not on PATH), Git 2.52.
-- **Not installed:** Docker, PostgreSQL client/server. Phase 1 database work needs one of them (Blocker for unit 1.2, not for 1.1).
+- **Not installed at Phase 0:** Docker, PostgreSQL. Resolved in Phase 1: Docker Engine runs in WSL2 (ADR-017); PostgreSQL runs as a container.
 - Repository lives in a OneDrive-synced folder (Risk, see ADR-016).
 
 ## 2. System context

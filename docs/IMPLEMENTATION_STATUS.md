@@ -17,13 +17,21 @@ Legend: **Not started** · **In progress** · **Implemented** (code exists, not 
 | CLAUDE.md development rules | Validated | `/CLAUDE.md` |
 | progress.md | Validated | `/progress.md` |
 | Git repository + local commit | Validated | `git log` |
-| Remote push | **Blocked** | No remote/branch authorized yet |
+| Remote push | Validated | `15f8fd4` on `origin/main` |
+
+## Phase 1 units
+
+| Unit | Status | Evidence |
+|------|--------|----------|
+| 1.1 core-api skeleton, CI, Docker | Validated | `go test` / `go test -race` pass; govulncheck clean; container healthy; endpoints verified with curl |
 
 ## Platform capabilities
 
 | Capability | Status |
 |-----------|--------|
-| core-api service | Not started |
+| core-api service (HTTP skeleton, health, middleware) | Validated (unit 1.1) |
+| Local container stack (Docker Engine in WSL2, Compose) | Validated (unit 1.1) |
+| CI (docs, vet, race tests, govulncheck, image smoke test) | Implemented — first run verified after push |
 | Control-plane DB + migrations | Not started |
 | Authentication / MFA / passkeys | Not started |
 | Authorization engine | Not started |
@@ -41,6 +49,7 @@ Legend: **Not started** · **In progress** · **Implemented** (code exists, not 
 
 ## Known limitations
 
-- No code exists; all architecture beyond ADR-001..010 is Proposed, not validated.
-- Docker and PostgreSQL are not installed on the development machine.
+- Only the core-api HTTP skeleton exists; everything else beyond ADR-001..010, 017, 018 is Proposed.
+- `go test -race` needs cgo, unavailable on the Windows host; it runs in CI and in the Linux container instead.
+- `.wslconfig` `instanceIdleTimeout=-1` takes effect after the next WSL restart; until then a `wsl` process must stay open for containers to keep running.
 - Repository is inside a OneDrive-synced folder (ADR-016).

@@ -1,0 +1,65 @@
+// Package app wires configuration, logging and the HTTP server, and owns the
+// process lifecycle: start, serve, drain and graceful shutdown.
+package app
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net"
+	"net/http"
+
+	"github.com/Intruder-tech/Hosty/services/core-api/internal/config"
+	"github.com/Intruder-tech/Hosty/services/core-api/internal/health"
+	"github.com/Intruder-tech/Hosty/services/core-api/internal/httpserver"
+)
+
+// NewLogger returns the JSON structured logger used by every component.
+func NewLogger(w io.Writer, cfg config.Config) *slog.Logger {
+	return slog.New(slog.NewJSONHandler(w, &slog.HandlerOptions{Level: cfg.LogLevel})).
+		With("service", "core-api", "env", string(cfg.Env))
+}
+
+// Run listens on cfg.HTTPAddr and serves until ctx is cancelled.
+func Run(ctx context.Context, cfg config.Config, logger *slog.Logger, checkers ...health.Checker) error {
+	ln, err := net.Listen("tcp", cfg.HTTPAddr)
+	if err != nil {
+		return fmt.Errorf("listen %s: %w", cfg.HTTPAddr, err)
+	}
+	return Serve(ctx, ln, cfg, logger, checkers...)
+}
+
+// Serve serves on ln until ctx is cancelled, then marks readiness as draining
+// and shuts down gracefully within cfg.ShutdownTimeout.
+func Serve(ctx context.Context, ln net.Listener, cfg config.Config, logger *slog.Logger, checkers ...health.Checker) error {
+	hh := health.New(logger, cfg.ReadinessTimeout, checkers...)
+	srv := httpserver.NewServer(cfg, httpserver.NewRouter(cfg, httpserver.Deps{Logger: logger, Health: hh}), logger)
+
+	errc := make(chan error, 1)
+	go func() {
+		logger.Info("core-api listening", "addr", ln.Addr().String())
+		errc <- srv.Serve(ln)
+	}()
+
+	select {
+	case err := <-errc:
+		return fmt.Errorf("http server: %w", err)
+	case <-ctx.Done():
+	}
+
+	logger.Info("shutdown started")
+	hh.SetDraining()
+	shutdownCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cfg.ShutdownTimeout)
+	defer cancel()
+	if err := srv.Shutdown(shutdownCtx); err != nil {
+		_ = srv.Close()
+		return fmt.Errorf("graceful shutdown: %w", err)
+	}
+	if err := <-errc; err != nil && !errors.Is(err, http.ErrServerClosed) {
+		return fmt.Errorf("http server: %w", err)
+	}
+	logger.Info("shutdown complete")
+	return nil
+}
