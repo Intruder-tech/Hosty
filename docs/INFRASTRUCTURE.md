@@ -5,7 +5,11 @@ Status: **Proposed**. Nothing provisioned. No production deployment without expl
 ## Local development (Phase 1)
 
 - **Validated:** Docker Engine 29.1.3 + Compose 2.40.3 run inside WSL2 Ubuntu 26.04 (ADR-017), installed from Ubuntu packages (`docker.io`, `docker-compose-v2`, `docker-buildx`), daemon enabled via systemd, user added to the `docker` group.
-- `%UserProfile%\.wslconfig` sets `[general] instanceIdleTimeout=-1`; without it WSL stops the distro (and every container) about 15 s after the last `wsl` process exits. The setting applies after the next `wsl --shutdown` or reboot.
+- `%UserProfile%\.wslconfig` (validated 2026-12-22):
+  - `[general] instanceIdleTimeout=-1`: without it, WSL stops the distro and every container about 15 s after the last `wsl` process exits.
+  - `[wsl2] memory=4GB`, `swap=2GB`: caps the VM, which by default takes 50% of host RAM. On the 16 GB dev machine, the running stack measured about 1.7 GB for `vmmemWSL`, including page cache; containers use core-api ~11 MB and postgres ~42 MB.
+  - Changes apply after `wsl --shutdown` or a reboot.
+  - To free the memory entirely, run `wsl --shutdown`; the next `wsl` command restarts Docker and the stack (`restart: unless-stopped`).
 - Compose file: `infrastructure/docker/compose.yaml` (project name `hosty`). Ports bind to `127.0.0.1` only; WSL forwards them to Windows `localhost`.
 - Images pinned by version tag (digest pinning in Phase 9).
 - Config via environment variables; `.env.example` documents names only.

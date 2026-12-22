@@ -52,5 +52,5 @@ Legend: **Not started** · **In progress** · **Implemented** (code exists, not 
 
 - Only the core-api HTTP skeleton and control-plane database layer exist; everything else beyond ADR-001..010, 017, 018 is Proposed.
 - `go test -race` needs cgo, unavailable on the Windows host; it runs in CI and in the Linux container instead.
-- `.wslconfig` `instanceIdleTimeout=-1` takes effect after the next WSL restart; until then a `wsl` process must stay open for containers to keep running.
+- WSL VM is capped at 4 GB RAM + 2 GB swap (`.wslconfig`); heavy parallel builds may need more.
 - Repository is inside a OneDrive-synced folder (ADR-016).
