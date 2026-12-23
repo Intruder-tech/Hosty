@@ -794,4 +794,3 @@ func TestProvisionLeavesSuspendedOrganizations(t *testing.T) {
 		t.Fatalf("suspended organization changed: %+v", got)
 	}
 }
-
