@@ -59,6 +59,11 @@ type Session struct {
 	Email     string
 	AAL       int
 	ExpiresAt time.Time
+	// AuthAt is when the session's second factor was proved, on this
+	// server's clock (zero below aal 2). An aal 2 session is created only
+	// by stepUpSession, after a second factor, so it is the session's
+	// creation time; touchSession measures its age on the database clock.
+	AuthAt time.Time
 	// MFAEnrolled is set by Login and the session endpoint; Authenticate
 	// leaves it false.
 	MFAEnrolled     bool
@@ -155,6 +160,7 @@ func stepUpSession(ctx context.Context, tx Execer, oldID string, sp sessionSpec)
 // statement. It matches only live sessions of active admins.
 func (s store) touchSession(ctx context.Context, tokenHash []byte, idle time.Duration) (Session, error) {
 	var ses Session
+	var authAgeMs *int64
 	err := s.pool.QueryRow(ctx, `
 		UPDATE platform_admin_sessions AS s
 		   SET last_seen_at = now(),
@@ -166,11 +172,15 @@ func (s store) touchSession(ctx context.Context, tokenHash []byte, idle time.Dur
 		   AND s.revoked_at IS NULL
 		   AND s.idle_expires_at > now()
 		   AND s.expires_at > now()
-		RETURNING s.id::text, s.admin_id::text, a.email, s.aal, s.expires_at`,
+		RETURNING s.id::text, s.admin_id::text, a.email, s.aal, s.expires_at,
+		          CASE WHEN s.aal = 2 THEN (extract(epoch FROM now() - s.created_at) * 1000)::bigint END`,
 		tokenHash, idle.Seconds()).
-		Scan(&ses.ID, &ses.AdminID, &ses.Email, &ses.AAL, &ses.ExpiresAt)
+		Scan(&ses.ID, &ses.AdminID, &ses.Email, &ses.AAL, &ses.ExpiresAt, &authAgeMs)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Session{}, errNoRows
+	}
+	if err == nil && authAgeMs != nil {
+		ses.AuthAt = time.Now().Add(-time.Duration(*authAgeMs) * time.Millisecond)
 	}
 	return ses, err
 }

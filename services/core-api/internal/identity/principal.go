@@ -16,10 +16,11 @@ func PlatformPrincipal(r *http.Request) (authz.Principal, bool) {
 		return authz.Principal{}, false
 	}
 	return authz.Principal{
-		Realm: authz.RealmPlatform,
-		Kind:  "platform_admin",
-		ID:    ses.AdminID,
-		AAL:   ses.AAL,
-		Roles: []string{authz.RolePlatformAdmin},
+		Realm:  authz.RealmPlatform,
+		Kind:   "platform_admin",
+		ID:     ses.AdminID,
+		AAL:    ses.AAL,
+		AuthAt: ses.AuthAt,
+		Roles:  []string{authz.RolePlatformAdmin},
 	}, true
 }

@@ -55,7 +55,7 @@ Provisional units (drafted at the end of Phase 1, refined as each starts):
 | 2.6a | Member administration: assign roles and scopes within the role ceiling, disable and enable accounts (revoking sessions), reset a member's second factor. Done | 2.4b | Cannot assign above the assigner or outside their scope; the organization keeps an active owner |
 | 2.6b | Custom roles bounded by the catalog. Deferred until business modules add delegable actions: the catalog now holds only reads and administrative actions, which a custom role cannot carry safely | 2.6a | Cannot grant beyond the catalog or above the assigner |
 | 2.7a | Step-up re-verification for privileged organization actions (inviting, member administration). Done | 2.6a | Privileged actions refused without a second factor from the last 15 minutes |
-| 2.7b | Step-up re-verification for privileged platform actions | 2.7a | Same, for platform admins |
+| 2.7b | Step-up re-verification for privileged platform actions. Done | 2.7a | Same, for platform admins |
 | 2.8 | Organization suspension and reactivation | 2.3 | Suspended: routing stops, sessions revoked, audited |
 | 2.9 | Break-glass access: time-boxed, approved, audited | 2.7 | No standing access; expiry enforced; every use audited |
 | 2.10 | Generated TypeScript client from the contract | 2.1 | Client builds and matches the contract in CI |

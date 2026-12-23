@@ -286,13 +286,15 @@ func attr(name, id, orgID string, attrs map[string]string) string {
 	return attrs[name]
 }
 
-// Allowed lists the catalog actions p may perform unconditionally (grants
-// with attribute conditions depend on the resource and are left out). It
-// is for UI hints and never a substitute for a check.
+// Allowed lists the catalog actions p holds unconditionally (grants with
+// attribute conditions depend on the resource and are left out). An action
+// that needs a more recent second factor is still listed: p holds it and
+// verifies again before use (the catalog marks it recent_auth). It is for
+// UI hints and never a substitute for a check.
 func (e *Evaluator) Allowed(p Principal) []Action {
 	var out []Action
 	for a := range e.actions {
-		if e.decide(p, a, Resource{OrgID: p.OrgID}).Allow {
+		if d := e.decide(p, a, Resource{OrgID: p.OrgID}); d.Allow || d.Reason == StaleAuthentication {
 			out = append(out, a)
 		}
 	}

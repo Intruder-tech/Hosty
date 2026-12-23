@@ -147,6 +147,11 @@ func TestDefaultPolicy(t *testing.T) {
 	if got := e.Allowed(admin); len(got) != platformActions(e) {
 		t.Fatalf("platform_admin should hold every platform action: %v", got)
 	}
+	// Held actions are listed whether or not the second factor is recent.
+	admin.AuthAt = time.Now()
+	if got := e.Allowed(admin); len(got) != platformActions(e) {
+		t.Fatalf("with a recent factor: %v", got)
+	}
 	for _, spec := range e.Catalog() {
 		if spec.MinAAL != 2 {
 			t.Errorf("%s: every action requires aal 2 (MFA is mandatory in both realms)", spec.Name)

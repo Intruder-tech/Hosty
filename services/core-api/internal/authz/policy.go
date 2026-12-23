@@ -95,10 +95,10 @@ func DefaultPolicy() Policy {
 		Actions: []ActionSpec{
 			{Name: PlatformCatalogRead, MinAAL: 2, Description: "Read the permission catalog"},
 			{Name: PlatformOrganizationsRead, MinAAL: 2, Description: "List and view organizations"},
-			{Name: PlatformOrganizationsCreate, MinAAL: 2, Description: "Create (provision) an organization"},
-			{Name: PlatformOrganizationsSusp, MinAAL: 2, Description: "Suspend or reactivate an organization"},
+			{Name: PlatformOrganizationsCreate, MinAAL: 2, RecentAuth: true, Description: "Create (provision) an organization"},
+			{Name: PlatformOrganizationsSusp, MinAAL: 2, RecentAuth: true, Description: "Suspend or reactivate an organization"},
 			{Name: PlatformAuditLogRead, MinAAL: 2, Description: "Read the platform audit log"},
-			{Name: PlatformOrganizationsInviteOwner, MinAAL: 2, Description: "Invite the first owner of an organization without one"},
+			{Name: PlatformOrganizationsInviteOwner, MinAAL: 2, RecentAuth: true, Description: "Invite the first owner of an organization without one"},
 			{Name: OrgCatalogRead, MinAAL: 2, Description: "Read the organization permission catalog"},
 			{Name: OrgBranchesRead, MinAAL: 2, Description: "View branches"},
 			{Name: OrgDepartmentsRead, MinAAL: 2, Description: "View departments"},
