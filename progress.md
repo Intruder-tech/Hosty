@@ -40,7 +40,7 @@ Phase 2 units (provisional, from `docs/ROADMAP.md`; refined as each starts):
 | 2.6a | Member administration (roles, disable/enable, MFA reset) | Complete (pushed) |
 | 2.6b | Custom roles bounded by the catalog | Deferred (needs module actions) |
 | 2.7a | Recent second factor for privileged organization actions | Complete (pushed) |
-| 2.7b | Recent second factor for privileged platform actions | Pushed; CI verification pending |
+| 2.7b | Recent second factor for privileged platform actions | Complete (pushed; CI green) |
 | 2.8 | Organization suspension and reactivation | Next |
 | 2.9 | Break-glass access | Not started |
 | 2.10 | Generated TypeScript client | Not started |
@@ -343,4 +343,4 @@ Resolved: D-4 identity built in-house on vetted libraries (owner, 2026-12-22; AD
 
 - Creating organizations, suspending them and inviting a first owner now need a platform admin's second factor proved within the last 15 minutes, as for privileged organization actions.
 - Fix found while doing this: `/authz/me` dropped held actions when the second factor was no longer recent. It now lists them in both realms.
-- Committed at the owner's request without local test runs, because host memory was exhausted. CI is the verification.
+- Committed at the owner's request without local test runs, because host memory was exhausted. CI run 51441710619 passed all three jobs, including the new test.
