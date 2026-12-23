@@ -100,6 +100,14 @@ func New(shared *Valkey, logger *slog.Logger) *Limiter {
 	return l
 }
 
+// WithCallTimeout sets how long one call to the shared backend may take
+// before it counts as unavailable (default 250 ms). Tests against a real
+// store on a loaded machine raise it; servers keep the default.
+func (l *Limiter) WithCallTimeout(d time.Duration) *Limiter {
+	l.timeout = d
+	return l
+}
+
 // Allow takes one token for key under rule. It returns ErrUnavailable for a
 // fail-closed rule when the shared limiter cannot answer in time.
 func (l *Limiter) Allow(ctx context.Context, r Rule, key string) (Decision, error) {

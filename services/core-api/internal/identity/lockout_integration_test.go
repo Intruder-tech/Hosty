@@ -9,6 +9,7 @@ import (
 	"net/netip"
 	"os"
 	"testing"
+	"time"
 
 	"github.com/Intruder-tech/Hosty/services/core-api/internal/ratelimit"
 )
@@ -29,7 +30,9 @@ func sharedLimiter(t *testing.T) *ratelimit.Limiter {
 		t.Fatal(err)
 	}
 	t.Cleanup(v.Close)
-	return ratelimit.New(v, discard)
+	// A round trip can exceed the 250 ms default under -race with parallel
+	// test packages (CI run 51436458565).
+	return ratelimit.New(v, discard).WithCallTimeout(5 * time.Second)
 }
 
 // unreachableLimiter imitates a Valkey outage.
