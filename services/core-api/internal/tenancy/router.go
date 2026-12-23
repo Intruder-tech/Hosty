@@ -49,6 +49,10 @@ type RouterOptions struct {
 	StatusTTL time.Duration
 	// StatementTimeout for tenant sessions (default 5s).
 	StatementTimeout time.Duration
+	// MinMigration is the tenant schema version this server needs: a
+	// tenant whose recorded version is older is unavailable until the
+	// migration sweep upgrades it (0: no requirement).
+	MinMigration int64
 }
 
 // Router hands out connections to tenant databases. The tenant comes from
@@ -104,6 +108,9 @@ func NewRouter(store *Store, o RouterOptions, logger *slog.Logger) (*Router, err
 	}
 	if o.StatementTimeout <= 0 {
 		o.StatementTimeout = 5 * time.Second
+	}
+	if o.MinMigration < 0 {
+		return nil, errors.New("tenancy: MinMigration must not be negative")
 	}
 	return &Router{store: store, opts: o, logger: logger, now: time.Now, pools: map[string]*tenantPool{}}, nil
 }
@@ -220,17 +227,18 @@ func (r *Router) pool(ctx context.Context, orgID string) (*tenantPool, error) {
 // placed on this router's cluster.
 func (r *Router) active(ctx context.Context, orgID string) (Names, error) {
 	var status, cluster string
+	var version int64
 	var n Names
-	err := r.store.db.QueryRow(ctx, `SELECT o.status, d.cluster, d.database_name, d.owner_role, d.app_role, d.secret_path
+	err := r.store.db.QueryRow(ctx, `SELECT o.status, d.cluster, d.database_name, d.owner_role, d.app_role, d.secret_path, d.migration_version
 		FROM organizations o JOIN tenant_databases d ON d.organization_id = o.id WHERE o.id = $1`, orgID).
-		Scan(&status, &cluster, &n.Database, &n.Owner, &n.App, &n.SecretPath)
+		Scan(&status, &cluster, &n.Database, &n.Owner, &n.App, &n.SecretPath, &version)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Names{}, ErrTenantUnavailable
 	}
 	if err != nil {
 		return Names{}, err
 	}
-	if status != StatusActive {
+	if status != StatusActive || version < r.opts.MinMigration {
 		return Names{}, ErrTenantUnavailable
 	}
 	if want, err := NamesFor(orgID); err != nil || want != n {

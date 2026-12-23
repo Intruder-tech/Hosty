@@ -45,8 +45,9 @@ Provisional units (drafted at the end of Phase 1, refined as each starts):
 |------|-------|-----------|----------------------|
 | 2.1 | OpenAPI 3.1 contract for the existing platform API, checked against the router in tests | P1 | Every mounted route documented, none undocumented; contract validated |
 | 2.2a | Failure lockouts shared through Valkey (platform admins first) | 1.10 | Lockouts hold across instances and restarts; fail closed |
-| 2.2b | Organization accounts in the tenant database (Argon2id), password sign-in naming the organization, org sessions in the control plane (ADR-019) | 1.9, 2.2a | Sign-in reaches only its organization's database; cross-organization session use refused |
-| 2.2c | Organization MFA (TOTP, recovery codes) | 2.2b | Same guarantees as platform-admin MFA, per organization |
+| 2.2b | Tenant migration sweep: upgrade existing tenant databases to the shipped schema; routing refuses outdated tenants | 1.8, 1.9 | Upgrades recorded and audited; failures retried later; outdated tenants never served |
+| 2.2c | Organization accounts in the tenant database (Argon2id), password sign-in naming the organization, org sessions in the control plane (ADR-019) | 2.2a, 2.2b | Sign-in reaches only its organization's database; cross-organization session use refused |
+| 2.2d | Organization MFA (TOTP, recovery codes) | 2.2c | Same guarantees as platform-admin MFA, per organization |
 | 2.3 | Memberships and organization roles (owner, admin, branch, department, employee, customer); org-realm principals and authorization | 2.2 | Table-driven allow/deny per role; principal's organization comes from the session only |
 | 2.4 | Invitations (single-use, expiring) and the first owner of a new organization | 2.3 | Token reuse, expiry and cross-organization use refused; audited |
 | 2.5 | Tenant audit chain (deferred from 1.8), anchored in the control plane | 2.2 | Tampering detected; anchors verified |

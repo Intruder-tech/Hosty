@@ -46,6 +46,7 @@ type Provisioner struct {
 	cluster Cluster
 	secrets secrets.Store
 	fsys    fs.FS
+	latest  int64 // newest version in fsys
 	logger  *slog.Logger
 	wake    chan struct{}
 }
@@ -80,8 +81,73 @@ func NewProvisioner(store *Store, o Options, logger *slog.Logger) (*Provisioner,
 	if _, err := pgx.ParseConfig(o.Cluster.URL); err != nil {
 		return nil, errors.New("tenancy: invalid cluster url")
 	}
-	return &Provisioner{store: store, cluster: o.Cluster, secrets: o.Secrets, fsys: o.Migrations,
+	latest, err := migrate.Latest(o.Migrations)
+	if err != nil {
+		return nil, fmt.Errorf("tenancy: tenant migrations: %w", err)
+	}
+	return &Provisioner{store: store, cluster: o.Cluster, secrets: o.Secrets, fsys: o.Migrations, latest: latest,
 		logger: logger, wake: make(chan struct{}, 1)}, nil
+}
+
+// Latest is the tenant schema version this provisioner migrates to.
+func (p *Provisioner) Latest() int64 { return p.latest }
+
+// Upgrade applies outstanding tenant migrations to an active organization's
+// database, as the tenant's owner role, under the same per-organization
+// lock as provisioning. It returns nil when the schema is (now) current,
+// ErrInProgress if another run holds the organization, and
+// ErrNotProvisionable if it is not active. A failure is recorded (status
+// failed, the version reached, a sanitized message) and audited; the
+// organization stays active, and routing refuses it until a later sweep
+// upgrades it.
+func (p *Provisioner) Upgrade(ctx context.Context, orgID string) error {
+	if _, err := NamesFor(orgID); err != nil {
+		return err
+	}
+	parent := ctx
+	ctx, cancel := context.WithTimeout(ctx, runTimeout)
+	defer cancel()
+	unlock, err := p.lock(ctx, orgID)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+
+	n, cluster, from, err := p.store.claimUpgrade(ctx, orgID, p.latest)
+	if errors.Is(err, errUpToDate) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	r := &run{p: p, orgID: orgID, n: n, step: stepMigrations, version: from}
+	if cluster != p.cluster.Name {
+		err = fmt.Errorf("cluster %q is not configured", cluster)
+	} else {
+		err = r.upgrade(ctx)
+	}
+	rctx, rcancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer rcancel()
+	if err == nil {
+		if err := p.store.upgraded(rctx, orgID, from, r.version); err != nil {
+			return fmt.Errorf("tenancy: record upgrade: %w", err)
+		}
+		p.logger.InfoContext(ctx, "tenant upgraded", "organization_id", orgID, "from_version", from, "to_version", r.version)
+		return nil
+	}
+	if parent.Err() != nil {
+		// Shutdown: record the version reached, as pending so the next
+		// sweep retries at once.
+		_ = p.store.setMigration(rctx, orgID, MigrationPending, r.version)
+		p.logger.WarnContext(ctx, "tenant upgrade interrupted", "organization_id", orgID)
+		return parent.Err()
+	}
+	msg := r.describe(err)
+	if ferr := p.store.upgradeFailed(rctx, orgID, from, r.version, msg); ferr != nil {
+		p.logger.ErrorContext(ctx, "recording tenant upgrade failure failed", "organization_id", orgID, "error", ferr.Error())
+	}
+	p.logger.WarnContext(ctx, "tenant upgrade failed", "organization_id", orgID, "error", msg)
+	return fmt.Errorf("tenancy: upgrade failed: %s", msg)
 }
 
 // Provision provisions one organization, or completes an earlier attempt.
@@ -190,6 +256,8 @@ func (p *Provisioner) Run(ctx context.Context, interval time.Duration) {
 	}
 }
 
+// drain provisions pending organizations, then upgrades active ones whose
+// tenant schema is behind (the migration sweep).
 func (p *Provisioner) drain(ctx context.Context) {
 	ids, err := p.store.Pending(ctx, 20)
 	if err != nil {
@@ -203,6 +271,19 @@ func (p *Provisioner) drain(ctx context.Context) {
 			return
 		}
 		_ = p.Provision(ctx, id) // outcome is recorded and logged
+	}
+	ids, err = p.store.Outdated(ctx, p.latest, 20)
+	if err != nil {
+		if ctx.Err() == nil {
+			p.logger.ErrorContext(ctx, "listing outdated organizations failed", "error", err.Error())
+		}
+		return
+	}
+	for _, id := range ids {
+		if ctx.Err() != nil {
+			return
+		}
+		_ = p.Upgrade(ctx, id) // outcome is recorded and logged
 	}
 }
 
@@ -323,6 +404,34 @@ func (r *run) do(ctx context.Context) error {
 	defer app.Close(context.WithoutCancel(ctx))
 	if err := app.QueryRow(ctx, "SELECT organization_id::text FROM tenant_identity").Scan(&got); err != nil || got != r.orgID {
 		return errors.Join(errors.New("runtime role cannot read its tenant identity"), err)
+	}
+	return nil
+}
+
+// upgrade migrates the tenant database as its owner and checks that it
+// still identifies as the organization. r.version tracks the version
+// reached, also on failure.
+func (r *run) upgrade(ctx context.Context) error {
+	p, n := r.p, r.n
+	cc, err := p.connConfig(ctx, n.Database, n.Owner, "")
+	if err != nil {
+		return err
+	}
+	db := stdlib.OpenDB(*cc)
+	defer db.Close()
+	res, err := migrate.Up(ctx, db, p.fsys, p.logger.With("organization_id", r.orgID))
+	if res.Version > 0 {
+		r.version = res.Version
+	}
+	if err != nil {
+		return err
+	}
+	var got string
+	if err := db.QueryRowContext(ctx, "SELECT organization_id::text FROM tenant_identity").Scan(&got); err != nil {
+		return err
+	}
+	if got != r.orgID {
+		return fmt.Errorf("tenant database identifies as organization %s", got)
 	}
 	return nil
 }

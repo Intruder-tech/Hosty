@@ -208,6 +208,101 @@ func (s *Store) Pending(ctx context.Context, limit int) ([]string, error) {
 	return pgx.CollectRows(rows, pgx.RowTo[string])
 }
 
+// upgradeRetryDelay is how long a failed tenant upgrade waits before the
+// sweep tries it again, so a broken migration is not retried (and audited)
+// on every pass.
+const upgradeRetryDelay = 10 * time.Minute
+
+// Outdated lists active organizations on this store's cluster whose tenant
+// schema is older than latest, skipping upgrades that failed within
+// upgradeRetryDelay.
+func (s *Store) Outdated(ctx context.Context, latest int64, limit int) ([]string, error) {
+	rows, err := s.db.Query(ctx, `SELECT o.id::text FROM organizations o
+		JOIN tenant_databases d ON d.organization_id = o.id
+		WHERE o.status = 'active' AND d.cluster = $1 AND d.migration_version < $2
+		  AND NOT (d.migration_status = 'failed' AND d.updated_at > now() - make_interval(secs => $3))
+		ORDER BY o.id LIMIT $4`, s.cluster, latest, upgradeRetryDelay.Seconds(), limit)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[string])
+}
+
+// errUpToDate: claimUpgrade found the schema already at the target version.
+var errUpToDate = errors.New("tenancy: schema up to date")
+
+// claimUpgrade starts an upgrade to version latest: the organization must be
+// active and behind. It returns the recorded names, cluster and schema
+// version, and marks the migration running.
+func (s *Store) claimUpgrade(ctx context.Context, id string, latest int64) (Names, string, int64, error) {
+	tx, err := s.db.Begin(ctx)
+	if err != nil {
+		return Names{}, "", 0, err
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	var status, cluster string
+	var version int64
+	var n Names
+	err = tx.QueryRow(ctx, `SELECT o.status, d.cluster, d.database_name, d.owner_role, d.app_role, d.secret_path, d.migration_version
+		FROM organizations o JOIN tenant_databases d ON d.organization_id = o.id
+		WHERE o.id = $1 FOR UPDATE OF d`, id).Scan(&status, &cluster, &n.Database, &n.Owner, &n.App, &n.SecretPath, &version)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Names{}, "", 0, ErrNotFound
+	}
+	if err != nil {
+		return Names{}, "", 0, err
+	}
+	if want, err := NamesFor(id); err != nil || want != n {
+		return Names{}, "", 0, fmt.Errorf("tenancy: recorded names do not match organization %s", id)
+	}
+	if status != StatusActive {
+		return Names{}, "", 0, ErrNotProvisionable
+	}
+	if version >= latest {
+		return Names{}, "", 0, errUpToDate
+	}
+	if _, err := tx.Exec(ctx, `UPDATE tenant_databases SET migration_status = 'running', updated_at = now()
+		WHERE organization_id = $1`, id); err != nil {
+		return Names{}, "", 0, err
+	}
+	return n, cluster, version, tx.Commit(ctx)
+}
+
+// upgraded records a successful upgrade and its audit entry.
+func (s *Store) upgraded(ctx context.Context, id string, from, to int64) error {
+	return s.recordUpgrade(ctx, id, MigrationSucceeded, to, "", audit.Success,
+		map[string]string{"from_version": fmt.Sprint(from), "to_version": fmt.Sprint(to)})
+}
+
+// upgradeFailed records a failed upgrade: the version the schema reached
+// and a sanitized message. The organization stays active; routing refuses
+// it while its schema is older than the server requires.
+func (s *Store) upgradeFailed(ctx context.Context, id string, from, reached int64, msg string) error {
+	return s.recordUpgrade(ctx, id, MigrationFailed, reached, msg, audit.Failure,
+		map[string]string{"from_version": fmt.Sprint(from), "reached_version": fmt.Sprint(reached)})
+}
+
+func (s *Store) recordUpgrade(ctx context.Context, id, status string, version int64, msg, outcome string, details map[string]string) error {
+	tx, err := s.db.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	if _, err := tx.Exec(ctx, `UPDATE tenant_databases SET migration_status = $2,
+		migration_version = greatest(migration_version, $3), last_error = NULLIF($4, ''), updated_at = now()
+		WHERE organization_id = $1`, id, status, version, msg); err != nil {
+		return err
+	}
+	action := "tenancy.migration.succeeded"
+	if outcome == audit.Failure {
+		action = "tenancy.migration.failed"
+	}
+	if _, err := audit.Append(ctx, tx, systemActor.entry(action, outcome, id, details)); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
 // errAlreadyActive: claim found the organization already provisioned.
 var errAlreadyActive = errors.New("tenancy: already active")
 

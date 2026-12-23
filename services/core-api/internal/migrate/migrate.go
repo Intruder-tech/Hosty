@@ -8,9 +8,12 @@ package migrate
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"io/fs"
 	"log/slog"
+	"regexp"
+	"strconv"
 
 	"github.com/pressly/goose/v3"
 	"github.com/pressly/goose/v3/lock"
@@ -59,10 +62,42 @@ func Up(ctx context.Context, db *sql.DB, fsys fs.FS, logger *slog.Logger) (Resul
 		}
 	}
 	if err != nil {
+		// Each migration runs in its own transaction: report the version
+		// the database reached, so callers can record a partial upgrade.
+		if v, verr := p.GetDBVersion(context.WithoutCancel(ctx)); verr == nil {
+			res.Version = v
+		}
 		return res, fmt.Errorf("migrate: up: %w", err)
 	}
 	if res.Version, err = p.GetDBVersion(ctx); err != nil {
 		return res, fmt.Errorf("migrate: version: %w", err)
 	}
 	return res, nil
+}
+
+var migrationFile = regexp.MustCompile(`^([0-9]+)_[A-Za-z0-9_]+\.sql$`)
+
+// Latest returns the highest migration version in fsys: the schema version
+// a database has once Up succeeds.
+func Latest(fsys fs.FS) (int64, error) {
+	entries, err := fs.ReadDir(fsys, ".")
+	if err != nil {
+		return 0, fmt.Errorf("migrate: list migrations: %w", err)
+	}
+	var latest int64
+	for _, e := range entries {
+		m := migrationFile.FindStringSubmatch(e.Name())
+		if e.IsDir() || m == nil {
+			continue
+		}
+		v, err := strconv.ParseInt(m[1], 10, 64)
+		if err != nil || v < 1 {
+			return 0, fmt.Errorf("migrate: invalid migration version in %q", e.Name())
+		}
+		latest = max(latest, v)
+	}
+	if latest == 0 {
+		return 0, errors.New("migrate: no migrations")
+	}
+	return latest, nil
 }

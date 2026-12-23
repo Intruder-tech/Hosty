@@ -69,9 +69,12 @@ func Run(ctx context.Context, cfg config.Config, logger *slog.Logger) error {
 		// Organization-realm routes (Phase 2) take their database
 		// connections from the router; it is started here so its
 		// configuration is checked at startup.
+		// Tenants are served only once the sweep has brought their schema
+		// to the version this binary ships.
 		router, err := tenancy.NewRouter(plat.orgs, tenancy.RouterOptions{
-			Cluster: tenancy.Cluster{Name: tenantCluster, URL: cfg.TenantClusterURL},
-			Secrets: creds.store,
+			Cluster:      tenancy.Cluster{Name: tenantCluster, URL: cfg.TenantClusterURL},
+			Secrets:      creds.store,
+			MinMigration: plat.prov.Latest(),
 		}, logger)
 		if err != nil {
 			return err

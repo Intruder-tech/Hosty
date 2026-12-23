@@ -2,7 +2,7 @@
 
 Single-page progress tracker. **Updated at the end of every logical unit and every phase** as a mandatory step of the development loop (see `CLAUDE.md` → "Progress tracking"). Detailed per-capability status: `docs/IMPLEMENTATION_STATUS.md`.
 
-Last updated: 2026-12-23 · Current phase: **Phase 2 (Administration)** · Next: **unit 2.2b (organization accounts and sign-in)**
+Last updated: 2026-12-23 · Current phase: **Phase 2 (Administration)** · Next: **unit 2.2c (organization accounts and sign-in)**
 
 ## Phase overview
 
@@ -30,8 +30,9 @@ Phase 2 units (provisional, from `docs/ROADMAP.md`; refined as each starts):
 |------|-------|--------|
 | 2.1 | OpenAPI contract for the platform API, checked against the router | Complete (pushed) |
 | 2.2a | Failure lockouts shared through Valkey | Complete (pushed) |
-| 2.2b | Organization accounts, sign-in and sessions | Next |
-| 2.2c | Organization MFA | Not started |
+| 2.2b | Tenant migration sweep | Complete (pushed) |
+| 2.2c | Organization accounts, sign-in and sessions | Next |
+| 2.2d | Organization MFA | Not started |
 | 2.3 | Memberships, organization roles, org-realm authorization | Not started |
 | 2.4 | Invitations and the first owner | Not started |
 | 2.5 | Tenant audit chain | Not started |
@@ -252,4 +253,16 @@ Resolved: D-4 identity built in-house on vetted libraries (owner, 2026-12-22; AD
   - mutation testing: 24/24 killed after 3 tests were added;
   - local negative control: the pre-change image loses the lockout on restart.
 - Environment: the Windows host's commit memory is nearly exhausted (about 900 MB free of 65 GB). The WSL VM crashed on every local race test and image build, so Linux `-race` and the live restart check rely on CI for this unit.
+
+### 2026-12-24 — Unit 2.2b Tenant migration sweep
+
+- Unit 2.2a CI run 51405389734 green, including Linux `-race` and the live check that a lockout survives a restart.
+- Organization accounts need the tenant set's second migration, and DATABASE.md deferred the sweep until then, so it became its own unit. Accounts are now 2.2c and organization MFA 2.2d (ROADMAP updated).
+- `migrate.Latest` gives the newest version in a set. When `Up` fails, it now reports the version the database reached.
+- `tenancy`:
+  - `Provisioner.Upgrade`: same advisory lock, runs as the owner role, identity checked afterwards;
+  - the worker sweep (`Store.Outdated`) upgrades active tenants on its cluster that are behind;
+  - outcomes are recorded and audited (`tenancy.migration.succeeded` / `failed`); a failure is retried after 10 minutes, an interruption at once;
+  - `RouterOptions.MinMigration` refuses tenants on an older schema; core-api sets it to the shipped version.
+- Verified: 7 new integration tests plus a unit test; full suite passes; mutation testing 17/18 killed after 2 tests were added (1 equivalent).
 
