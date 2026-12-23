@@ -28,6 +28,7 @@ Legend: **Not started** · **In progress** · **Implemented** (code exists, not 
 | 1.3 Platform-admin authentication + sessions | Validated | 10 identity integration tests (Windows + Linux race); mutation check; live-stack login/logout/revocation; CI run 51129032741 green |
 | 1.4a MFA: TOTP, recovery codes, mandatory step-up | Validated | 7 TOTP/crypto unit tests (RFC 4226/6238 vectors) and 9 MFA integration tests (Windows + Linux race); 4 mutants killed; live-stack enrollment/verify/replay/recovery/reset with no secrets in logs |
 | 1.4b Passkeys (WebAuthn) | Validated | 4 unit tests, config validation test and 10 passkey integration tests with a software authenticator (Windows + Linux race); 11 mutants killed; live-stack registration/assertion/clone/revocation with an independent stdlib client; govulncheck clean |
+| 1.5 Authorization core (default deny) | Validated | 8 authz unit tests (30 table cases, policy validation, 50,000-request randomized invariant check, middleware fail-closed cases) and 1 integration test via the session principal (Windows + Linux race); 11 of 12 mutants killed (the survivor is redundant defense in depth); live `/platform/v1/authz/me` and `/catalog` |
 
 ## Platform capabilities
 
@@ -40,7 +41,7 @@ Legend: **Not started** · **In progress** · **Implemented** (code exists, not 
 | Authentication (platform admins: Argon2id, sessions, revocation, throttling) | Validated (unit 1.3) |
 | MFA: TOTP + recovery codes, mandatory for platform admins | Validated (unit 1.4a) |
 | Passkeys (WebAuthn) as second factor for platform admins | Validated (unit 1.4b) |
-| Authorization engine | Not started |
+| Authorization engine (catalog, RBAC/ABAC evaluator, middleware) | Validated (unit 1.5); org-realm roles Phase 2 |
 | Tenant provisioning and routing | Not started |
 | Audit log | Not started |
 | Rate limiting | Not started |

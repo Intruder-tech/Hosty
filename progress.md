@@ -2,7 +2,7 @@
 
 Single-page progress tracker. **Updated at the end of every logical unit and every phase** as a mandatory step of the development loop (see `CLAUDE.md` → "Progress tracking"). Detailed per-capability status: `docs/IMPLEMENTATION_STATUS.md`.
 
-Last updated: 2026-12-23 · Current phase: **Phase 1 in progress** · Next: **unit 1.5 (authorization core, default deny)**
+Last updated: 2026-12-23 · Current phase: **Phase 1 in progress** · Next: **unit 1.6 (tamper-evident audit log)**
 
 ## Phase overview
 
@@ -33,8 +33,8 @@ Phase 1 units (from `docs/ROADMAP.md`):
 | 1.3 | Platform-admin authentication + sessions | Complete (pushed) |
 | 1.4a | MFA: TOTP + recovery codes, mandatory for platform admins | Complete (pushed) |
 | 1.4b | Passkeys (WebAuthn) | Complete (pushed) |
-| 1.5 | Authorization core (default deny) | Next |
-| 1.6 | Tamper-evident audit log | Not started |
+| 1.5 | Authorization core (default deny) | Complete (pushed) |
+| 1.6 | Tamper-evident audit log | Next |
 | 1.7 | Secret store integration | Not started |
 | 1.8 | Tenant provisioning | Not started |
 | 1.9 | Tenant routing + isolation tests | Not started |
@@ -115,3 +115,11 @@ Resolved: D-4 identity built in-house on vetted libraries (owner, 2026-12-22; AD
 - `internal/identity`: passkeys as a phishing-resistant second factor, optional via `CORE_API_WEBAUTHN_RP_ID` and `CORE_API_WEBAUTHN_ORIGINS` (validated: https origins on the RP domain; http only for localhost in local/ci). Registration needs `aal` 2 plus a current TOTP code; assertion steps an `aal` 1 session up to `aal` 2 like TOTP. User verification required, attestation `none`, 5-minute single-use challenges, clone detection by signature counter, at most 10 passkeys, list and revoke. `admin reset-mfa` also deletes passkeys. Compose sets local defaults (`localhost`, `http://localhost:3000`).
 - Verified: unit tests and 10 passkey integration tests (software ES256 authenticator) pass on Windows and with `-race` on Linux; 79 tests in total, none skipped. Mutants that drop the TOTP step-up, clone check, user-verification requirement (registration and login), passkey limit, single-use and expiry of ceremonies, the admin scope of revocation, duplicate-credential detection, counter write-back or the immutable-column override are each caught. Two survivors were reviewed: the concurrent-revocation guard is reachable only in a race, and the revoke route's `aal` 2 group is backed by the service check. Live Compose stack with an independent stdlib client (hand-encoded CBOR): migrate applied version 4. Results: wrong TOTP `401`; registration `201`; foreign origin `401`; assertion `200` at `aal` 2 with the pending token revoked; stale counter `401`; revoke at `aal` 1 `403`, at `aal` 2 `204`; assertion after revoke `409`; `reset-mfa` removed the passkey; no password in logs.
 - Fixes during the loop: the step-up cookie is now set before the factor-status lookup, so a lookup failure cannot lose the rotated token. Ceremonies cascade on session deletion. Logged library diagnostics are truncated to 256 bytes, because they can echo client-supplied values.
+
+### 2026-12-23 — Unit 1.5
+
+- New package `internal/authz`, following the proposed ADR-014 (no new dependency, no migration). Its `Authorizer` interface has an in-process default-deny RBAC/ABAC `Evaluator`. The permission catalog (`<realm>.<resource>.<verb>`, minimum AAL per action) and roles are code, validated at startup: unknown, cross-realm and duplicate grants and wildcards are rejected. Decision order: known action, valid principal, realm, tenant (org realm), AAL, granting role whose attribute conditions all hold.
+- `Enforcer.Require` middleware answers `401`, `404`, `403 forbidden` (reason logged) or `503`, and fails closed on lookup or decision errors. `identity.PlatformPrincipal` builds the principal from the session. Initial policy: role `platform_admin` (every platform admin) holds `platform.authz_catalog.read` and `platform.organizations.{read,create,suspend}`, all at `aal` 2. Routes `GET /platform/v1/authz/me` and `GET /platform/v1/authz/catalog`.
+- Verified: 30 table-driven allow/deny cases, including an unknown action denied, cross-tenant denied, realm crossing denied and conditions with missing attributes. Also passing: policy validation cases, a randomized check of 50,000 requests against the allow invariants, middleware tests (fail closed on authorizer and resource errors; denials logged with reason), and an integration test through the real session. All pass on Windows and with `-race` on Linux. 11 of 12 mutants were killed; the survivor (skipping roles of another realm) is redundant with policy validation and is kept as defense in depth. Live stack: `/authz/me` at `aal` 2 returns the role and 4 actions, at `aal` 1 `403`, `/catalog` unauthenticated `401`. govulncheck clean.
+- ADR-014 remains Proposed (D-1); this unit implements it as written.
+

@@ -70,7 +70,7 @@ docs/                     architecture, security, database, API, AI, workflows, 
                           frontend, billing, infrastructure, roadmap, status, decisions, threat model
 infrastructure/docker/    compose.yaml (local stack)
 scripts/                  check-docs.mjs (documentation integrity check)
-services/core-api/        Go modular monolith (cmd/core-api, internal/{app,config,database,health,httpserver,migrate,testdb}, migrations/)
+services/core-api/        Go modular monolith (cmd/core-api, internal/{app,authz,config,database,health,httpserver,identity,migrate,testdb}, migrations/)
 ```
 
 ## Commands

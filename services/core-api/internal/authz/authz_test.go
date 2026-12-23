@@ -1,0 +1,239 @@
+package authz
+
+import (
+	"context"
+	"math/rand/v2"
+	"strings"
+	"testing"
+)
+
+// testPolicy covers both realms, conditions and an AAL 1 action.
+func testPolicy() Policy {
+	return Policy{
+		Actions: []ActionSpec{
+			{Name: "platform.organizations.read", MinAAL: 2, Description: "d"},
+			{Name: "platform.organizations.create", MinAAL: 2, Description: "d"},
+			{Name: "org.members.read", MinAAL: 1, Description: "d"},
+			{Name: "org.members.invite", MinAAL: 2, Description: "d"},
+			{Name: "org.tasks.update", MinAAL: 1, Description: "d"},
+			{Name: "org.branch_reports.read", MinAAL: 1, Description: "d"},
+		},
+		Roles: []Role{
+			{Name: "platform_admin", Realm: RealmPlatform, Grants: []Grant{
+				{Action: "platform.organizations.read"}, {Action: "platform.organizations.create"},
+			}},
+			{Name: "platform_viewer", Realm: RealmPlatform, Grants: []Grant{{Action: "platform.organizations.read"}}},
+			{Name: "org_admin", Realm: RealmOrg, Grants: []Grant{
+				{Action: "org.members.read"}, {Action: "org.members.invite"}, {Action: "org.tasks.update"},
+			}},
+			{Name: "employee", Realm: RealmOrg, Grants: []Grant{
+				{Action: "org.members.read"},
+				{Action: "org.tasks.update", When: []Condition{{Resource: "assignee_id", Principal: "id"}}},
+				{Action: "org.branch_reports.read", When: []Condition{{Resource: "branch_id", Principal: "branch_id"}}},
+			}},
+		},
+	}
+}
+
+func mustEvaluator(t *testing.T, p Policy) *Evaluator {
+	t.Helper()
+	e, err := NewEvaluator(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return e
+}
+
+func TestAuthorizeDecisions(t *testing.T) {
+	e := mustEvaluator(t, testPolicy())
+	padmin := Principal{Realm: RealmPlatform, ID: "pa1", AAL: 2, Roles: []string{"platform_admin"}}
+	viewer := Principal{Realm: RealmPlatform, ID: "pv1", AAL: 2, Roles: []string{"platform_viewer"}}
+	oadmin := Principal{Realm: RealmOrg, ID: "u1", OrgID: "orgA", AAL: 2, Roles: []string{"org_admin"}}
+	emp := Principal{Realm: RealmOrg, ID: "u2", OrgID: "orgA", AAL: 1, Roles: []string{"employee"},
+		Attrs: map[string]string{"branch_id": "b1"}}
+	inA := Resource{OrgID: "orgA"}
+	with := func(p Principal, f func(*Principal)) Principal { f(&p); return p }
+
+	tests := []struct {
+		name   string
+		p      Principal
+		action Action
+		res    Resource
+		allow  bool
+		reason Reason
+	}{
+		{"platform admin creates org", padmin, "platform.organizations.create", Resource{}, true, Allowed},
+		{"viewer reads orgs", viewer, "platform.organizations.read", Resource{}, true, Allowed},
+		{"viewer cannot create orgs", viewer, "platform.organizations.create", Resource{}, false, NoGrant},
+		{"unknown action denied", padmin, "platform.organizations.delete", Resource{}, false, UnknownAction},
+		{"empty action denied", padmin, "", Resource{}, false, UnknownAction},
+		{"aal 1 platform admin denied", with(padmin, func(p *Principal) { p.AAL = 1 }), "platform.organizations.read", Resource{}, false, InsufficientAAL},
+		{"no roles denied", with(padmin, func(p *Principal) { p.Roles = nil }), "platform.organizations.read", Resource{}, false, NoGrant},
+		{"unknown role ignored", with(padmin, func(p *Principal) { p.Roles = []string{"root", "superuser"} }), "platform.organizations.read", Resource{}, false, NoGrant},
+		{"missing principal id", with(padmin, func(p *Principal) { p.ID = "" }), "platform.organizations.read", Resource{}, false, InvalidPrincipal},
+		{"missing realm", with(padmin, func(p *Principal) { p.Realm = "" }), "platform.organizations.read", Resource{}, false, InvalidPrincipal},
+		{"bogus realm", with(padmin, func(p *Principal) { p.Realm = "root" }), "platform.organizations.read", Resource{}, false, InvalidPrincipal},
+		{"platform admin cannot act in org realm", padmin, "org.members.read", inA, false, RealmMismatch},
+		{"org role on platform principal ignored", with(padmin, func(p *Principal) { p.Roles = []string{"org_admin"} }), "platform.organizations.read", Resource{}, false, NoGrant},
+		{"org admin cannot act in platform realm", oadmin, "platform.organizations.read", Resource{}, false, RealmMismatch},
+		{"platform role on org principal ignored", with(oadmin, func(p *Principal) { p.Roles = []string{"platform_admin"} }), "org.members.read", inA, false, NoGrant},
+		{"org admin reads own org", oadmin, "org.members.read", inA, true, Allowed},
+		{"org admin invites", oadmin, "org.members.invite", inA, true, Allowed},
+		{"cross-tenant denied", oadmin, "org.members.read", Resource{OrgID: "orgB"}, false, TenantMismatch},
+		{"resource without org denied", oadmin, "org.members.read", Resource{}, false, TenantMismatch},
+		{"org principal without org", with(oadmin, func(p *Principal) { p.OrgID = "" }), "org.members.read", Resource{}, false, InvalidPrincipal},
+		{"employee aal 1 meets aal 1 action", emp, "org.members.read", inA, true, Allowed},
+		{"employee aal 1 below aal 2 action", emp, "org.members.invite", inA, false, InsufficientAAL},
+		{"employee updates own task", emp, "org.tasks.update", Resource{OrgID: "orgA", Attrs: map[string]string{"assignee_id": "u2"}}, true, Allowed},
+		{"employee cannot update others' task", emp, "org.tasks.update", Resource{OrgID: "orgA", Attrs: map[string]string{"assignee_id": "u9"}}, false, NoGrant},
+		{"condition attribute missing on resource", emp, "org.tasks.update", inA, false, NoGrant},
+		{"empty attribute never matches", with(emp, func(p *Principal) { p.Attrs = map[string]string{"branch_id": ""} }), "org.branch_reports.read",
+			Resource{OrgID: "orgA", Attrs: map[string]string{"branch_id": ""}}, false, NoGrant},
+		{"employee reads own branch report", emp, "org.branch_reports.read", Resource{OrgID: "orgA", Attrs: map[string]string{"branch_id": "b1"}}, true, Allowed},
+		{"employee cannot read other branch", emp, "org.branch_reports.read", Resource{OrgID: "orgA", Attrs: map[string]string{"branch_id": "b2"}}, false, NoGrant},
+		{"principal attribute missing", with(emp, func(p *Principal) { p.Attrs = nil }), "org.branch_reports.read", Resource{OrgID: "orgA", Attrs: map[string]string{"branch_id": "b1"}}, false, NoGrant},
+		{"second role grants", with(emp, func(p *Principal) { p.AAL = 2; p.Roles = []string{"employee", "org_admin"} }), "org.members.invite", inA, true, Allowed},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			d, err := e.Authorize(context.Background(), tc.p, tc.action, tc.res)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if d.Allow != tc.allow || d.Reason != tc.reason {
+				t.Fatalf("got allow=%v reason=%s, want allow=%v reason=%s", d.Allow, d.Reason, tc.allow, tc.reason)
+			}
+			if d.Allow && d.Role == "" {
+				t.Fatal("an allow must name the granting role")
+			}
+		})
+	}
+}
+
+func TestPolicyValidation(t *testing.T) {
+	spec := func(n Action) ActionSpec { return ActionSpec{Name: n, MinAAL: 2, Description: "d"} }
+	for name, tc := range map[string]struct {
+		p    Policy
+		want string
+	}{
+		"bad action name":       {Policy{Actions: []ActionSpec{spec("organizations.read")}}, "name must be"},
+		"wildcard action":       {Policy{Actions: []ActionSpec{spec("platform.*.read")}}, "name must be"},
+		"unknown realm prefix":  {Policy{Actions: []ActionSpec{spec("root.users.read")}}, "name must be"},
+		"aal out of range":      {Policy{Actions: []ActionSpec{{Name: "org.a.b", MinAAL: 0, Description: "d"}}}, "MinAAL"},
+		"missing description":   {Policy{Actions: []ActionSpec{{Name: "org.a.b", MinAAL: 1}}}, "description"},
+		"duplicate action":      {Policy{Actions: []ActionSpec{spec("org.a.b"), spec("org.a.b")}}, "duplicate"},
+		"grant of unknown":      {Policy{Roles: []Role{{Name: "r", Realm: RealmOrg, Grants: []Grant{{Action: "org.a.b"}}}}}, "unknown action"},
+		"cross-realm grant":     {Policy{Actions: []ActionSpec{spec("platform.a.b")}, Roles: []Role{{Name: "r", Realm: RealmOrg, Grants: []Grant{{Action: "platform.a.b"}}}}}, "cannot grant"},
+		"bad role name":         {Policy{Roles: []Role{{Name: "Root!", Realm: RealmOrg}}}, "invalid name"},
+		"bad role realm":        {Policy{Roles: []Role{{Name: "r", Realm: "root"}}}, "invalid realm"},
+		"duplicate role":        {Policy{Roles: []Role{{Name: "r", Realm: RealmOrg}, {Name: "r", Realm: RealmOrg}}}, "duplicate"},
+		"duplicate grant":       {Policy{Actions: []ActionSpec{spec("org.a.b")}, Roles: []Role{{Name: "r", Realm: RealmOrg, Grants: []Grant{{Action: "org.a.b"}, {Action: "org.a.b"}}}}}, "duplicate grant"},
+		"empty condition field": {Policy{Actions: []ActionSpec{spec("org.a.b")}, Roles: []Role{{Name: "r", Realm: RealmOrg, Grants: []Grant{{Action: "org.a.b", When: []Condition{{Resource: "owner_id"}}}}}}}, "invalid condition"},
+	} {
+		_, err := NewEvaluator(tc.p)
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: got %v, want error containing %q", name, err, tc.want)
+		}
+	}
+}
+
+func TestDefaultPolicy(t *testing.T) {
+	e := mustEvaluator(t, DefaultPolicy())
+	admin := Principal{Realm: RealmPlatform, Kind: "platform_admin", ID: "a", AAL: 2, Roles: []string{RolePlatformAdmin}}
+	if got := e.Allowed(admin); len(got) != len(e.Catalog()) {
+		t.Fatalf("platform_admin should hold every platform action: %v", got)
+	}
+	for _, spec := range e.Catalog() {
+		if spec.Name.Realm() != RealmPlatform || spec.MinAAL != 2 {
+			t.Errorf("%s: platform actions require aal 2 (MFA)", spec.Name)
+		}
+	}
+	admin.AAL = 1
+	if got := e.Allowed(admin); len(got) != 0 {
+		t.Fatalf("aal 1 must hold nothing: %v", got)
+	}
+}
+
+func TestEvaluatorIsImmutable(t *testing.T) {
+	p := testPolicy()
+	e := mustEvaluator(t, p)
+	// Mutating the caller's policy afterwards must not widen access.
+	p.Roles[1].Grants[0].Action = "platform.organizations.create"
+	p.Roles[3].Grants[1].When[0] = Condition{Resource: "org_id", Principal: "org_id"}
+	viewer := Principal{Realm: RealmPlatform, ID: "v", AAL: 2, Roles: []string{"platform_viewer"}}
+	if d, _ := e.Authorize(context.Background(), viewer, "platform.organizations.create", Resource{}); d.Allow {
+		t.Fatal("grant changed after construction")
+	}
+	emp := Principal{Realm: RealmOrg, ID: "u", OrgID: "o", AAL: 1, Roles: []string{"employee"}}
+	if d, _ := e.Authorize(context.Background(), emp, "org.tasks.update", Resource{OrgID: "o"}); d.Allow {
+		t.Fatal("condition changed after construction")
+	}
+}
+
+func TestAllowedSkipsConditionalGrants(t *testing.T) {
+	e := mustEvaluator(t, testPolicy())
+	emp := Principal{Realm: RealmOrg, ID: "u", OrgID: "o", AAL: 2, Roles: []string{"employee"}, Attrs: map[string]string{"branch_id": "b"}}
+	got := e.Allowed(emp)
+	if len(got) != 1 || got[0] != "org.members.read" {
+		t.Fatalf("got %v", got)
+	}
+}
+
+// Randomized check of the invariants every allow must satisfy, whatever
+// the principal claims: known action, matching realm, same tenant, enough
+// assurance, and a role that really grants the action.
+func TestAllowInvariants(t *testing.T) {
+	pol := testPolicy()
+	e := mustEvaluator(t, pol)
+	r := rand.New(rand.NewPCG(1, 2))
+	pick := func(xs []string) string { return xs[r.IntN(len(xs))] }
+	realms := []string{"platform", "org", "", "root"}
+	orgs := []string{"", "orgA", "orgB"}
+	ids := []string{"", "u1", "u2"}
+	roleNames := []string{"platform_admin", "platform_viewer", "org_admin", "employee", "root"}
+	actions := []string{"platform.organizations.read", "platform.organizations.create", "org.members.read",
+		"org.members.invite", "org.tasks.update", "org.branch_reports.read", "org.members.delete", ""}
+	granted := map[string]map[Action]bool{}
+	for _, role := range pol.Roles {
+		granted[role.Name] = map[Action]bool{}
+		for _, g := range role.Grants {
+			granted[role.Name][g.Action] = true
+		}
+	}
+	specs := map[Action]ActionSpec{}
+	for _, a := range pol.Actions {
+		specs[a.Name] = a
+	}
+	allows := 0
+	for range 50000 {
+		p := Principal{Realm: Realm(pick(realms)), ID: pick(ids), OrgID: pick(orgs), AAL: r.IntN(3),
+			Attrs: map[string]string{"branch_id": pick([]string{"", "b1", "b2"})}}
+		for range r.IntN(3) {
+			p.Roles = append(p.Roles, pick(roleNames))
+		}
+		res := Resource{OrgID: pick(orgs), Attrs: map[string]string{
+			"assignee_id": pick(ids), "branch_id": pick([]string{"", "b1", "b2"})}}
+		a := Action(pick(actions))
+		d, _ := e.Authorize(context.Background(), p, a, res)
+		if !d.Allow {
+			continue
+		}
+		allows++
+		spec, known := specs[a]
+		switch {
+		case !known:
+			t.Fatalf("allowed unknown action %q", a)
+		case p.ID == "" || p.Realm != a.Realm():
+			t.Fatalf("allowed %q for principal %+v", a, p)
+		case p.Realm == RealmOrg && (p.OrgID == "" || res.OrgID != p.OrgID):
+			t.Fatalf("cross-tenant allow: %+v on %+v", p, res)
+		case p.AAL < spec.MinAAL:
+			t.Fatalf("allowed below min aal: %+v %q", p, a)
+		case !granted[d.Role][a]:
+			t.Fatalf("allow by role %q that does not grant %q", d.Role, a)
+		}
+	}
+	if allows == 0 {
+		t.Fatal("generator produced no allows; the check is vacuous")
+	}
+}

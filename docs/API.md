@@ -46,11 +46,15 @@ Status: **Proposed** conventions. No endpoints exist yet.
 | `POST /platform/v1/auth/mfa/passkeys/assertion/finish` | Validated (unit 1.4b) | Body is the `PublicKeyCredential` JSON. Verifies origin, RP ID, challenge, user verification, signature and signature counter, then steps up to `aal` 2 like TOTP verify (new cookie). `401 passkey verification failed` otherwise, including a counter that did not advance (possible clone) |
 | `GET /platform/v1/auth/mfa/passkeys` | Validated (unit 1.4b) | Requires `aal` 2. `200 {"passkeys":[{"id","name","created_at","last_used_at"}]}`; never returns key material or credential ids |
 | `POST /platform/v1/auth/mfa/passkeys/{id}/revoke` | Validated (unit 1.4b) | Requires `aal` 2. `204`; `404` for an unknown, foreign or already revoked passkey |
+| `GET /platform/v1/authz/me` | Validated (unit 1.5) | Requires `aal` 2. `200 {"realm","kind","roles","actions"}`: the caller's roles and the catalog actions they hold unconditionally. For UI hints only; every route still checks on the server |
+| `GET /platform/v1/authz/catalog` | Validated (unit 1.5) | Requires `aal` 2 and `platform.authz_catalog.read`. `200 {"actions":[{"name","min_aal","description"}]}` |
 | `GET /readyz` | Validated (units 1.1, 1.2) | Checks: `control_plane_db` (pool ping). `200` when all checks pass; `503 {"status":"fail","checks":{name:"fail"}}` on failure or `{"status":"draining"}` during shutdown. Check errors are logged, never returned |
 
 Platform auth routes (unit 1.3) also send `Cache-Control: no-store`, and every non-GET request must be `Content-Type: application/json` (`415` otherwise) and must not carry `Sec-Fetch-Site: cross-site` or `same-site` (`403`). JSON content types force a CORS preflight, which core-api never approves, so cross-origin scripts cannot call these routes; `SameSite=Strict` stops cross-site form posts.
 
 MFA routes (unit 1.4a) return `401 invalid verification code` for a wrong, malformed or replayed code. The session stays valid and the cookie is kept. `429` with `Retry-After` after 5 failures within 15 minutes per admin. A privileged route reached with an `aal` 1 session returns `403 multi-factor authentication required`; other modules protect their routes with `identity.Service.RequireMFA`.
+
+Authorization (unit 1.5): a route guarded by an action answers `401` without a principal, `404` when the resource does not exist, `403 forbidden` when denied (the reason is logged, never returned) and `503` when the resource or the decision cannot be obtained (fails closed). Authorization responses also send `Cache-Control: no-store`.
 
 Passkey routes (unit 1.4b) exist only when `CORE_API_WEBAUTHN_RP_ID` is set; otherwise they return `404 passkeys are not configured`. A passkey is a second factor next to the password, not a passwordless login. Failed passkey ceremonies count towards the same 5-per-15-minutes limit as TOTP.
 

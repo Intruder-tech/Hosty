@@ -46,13 +46,23 @@ MFA is mandatory: every privileged route requires an `aal` 2 session (`RequireMF
 - **Known gap (trust on first use):** whoever holds the password before the admin enrolls can enroll their own authenticator. Mitigation: create an admin only when they are ready to enroll immediately, and check enrollment with `GET /session` (`mfa_enrolled`). The audit log (unit 1.6) will make such an enrollment visible.
 - **Passkeys (unit 1.4b):** WebAuthn via `github.com/go-webauthn/webauthn` (ADR-019) as a phishing-resistant alternative second factor; the password is still required. The relying party is `CORE_API_WEBAUTHN_RP_ID` with the exact origins in `CORE_API_WEBAUTHN_ORIGINS`. Config validation requires https origins on the RP ID's domain (http only for `localhost` in `local`/`ci`), and passkeys stay off when unset. Every ceremony requires user verification (PIN or biometric) and asks for no attestation. Registration needs an `aal` 2 session plus a current TOTP code, so a stolen session alone cannot add a persistent factor. TOTP therefore stays the base factor, and the trust-on-first-use gap above is unchanged. Challenges live server-side, bound to the session, for 5 minutes and are consumed by the first answer. The credential id, public key and backup-eligibility flag are immutable columns; the rewritable record (signature counter, flags) never overrides them, so the runtime role cannot swap in its own key (tested). A signature counter that does not advance is treated as a possible clone: the assertion is refused and logged as a warning. At most 10 active passkeys per admin; revocation is soft and permanent (trigger). `admin reset-mfa` also deletes passkeys. Failure reasons are logged (truncated) for diagnosis; clients get only `passkey verification failed`.
 
+## Authorization (validated, unit 1.5)
+
+`internal/authz` is the single decision point (ADR-014, still Proposed: an in-process implementation behind a Go `Authorizer` interface, so OPA can replace it later).
+
+- **Model:** a permission catalog of actions named `<realm>.<resource>.<verb>`, each with a minimum authenticator assurance level, and roles that grant catalog actions. A grant can carry attribute conditions (ABAC), such as "resource `assignee_id` equals principal `id`". There are no wildcards and no explicit denies: every permission is an explicit grant. Policy is code (`authz.DefaultPolicy`), so changing it is a reviewed change, and it is validated at startup. Unknown actions, cross-realm grants, duplicates and malformed names make the server refuse to start (ADR-007).
+- **Decision order (default deny):** known action, then a valid principal, then a realm match (platform identities never act in the org realm and vice versa), then tenant match in the org realm (the resource's org must equal the principal's), then the minimum AAL, then a granting role whose conditions all hold. A missing or empty attribute fails a condition. Tested with a table of 30 cases, a randomized check of 50,000 requests against these invariants, and mutation testing.
+- **Inputs:** the principal is built only from server-side identity state (`identity.PlatformPrincipal` maps the session). The resource's org and attributes come from stored data loaded by the route, never from the request.
+- **Enforcement:** `Enforcer.Require(action, loadResource)` middleware: `401` without a principal, `404` for a missing resource, `403 forbidden` on deny (reason logged with principal, org and resource ids), `503` if the resource lookup or the decision fails. An authorizer error always denies.
+- **Current policy:** every platform admin holds `platform_admin`, which grants all four platform actions; all of them require `aal` 2. Org-realm actions and roles arrive with org identities in Phase 2; finer platform roles arrive with platform administration.
+
 ## Required controls (implementation phase)
 
 | Control | Phase |
 |---------|-------|
 | Password hashing (Argon2id), session lifecycle, revocation | 1 (done, unit 1.3) |
 | Mandatory MFA for privileged identities (TOTP first, passkeys/WebAuthn) | 1 (done: TOTP unit 1.4a, passkeys unit 1.4b) |
-| RBAC + ABAC, resource-level checks, default deny | 1 |
+| RBAC + ABAC, resource-level checks, default deny | 1 (core done, unit 1.5; org roles in Phase 2) |
 | Scoped API tokens, short-lived service credentials | 1 |
 | Tenant-scoped DB credentials via secret store | 1 |
 | Tamper-evident audit trail (ADR-015) | 1 |

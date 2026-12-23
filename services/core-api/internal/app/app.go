@@ -13,6 +13,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/Intruder-tech/Hosty/services/core-api/internal/authz"
 	"github.com/Intruder-tech/Hosty/services/core-api/internal/config"
 	"github.com/Intruder-tech/Hosty/services/core-api/internal/database"
 	"github.com/Intruder-tech/Hosty/services/core-api/internal/health"
@@ -56,11 +57,21 @@ func Run(ctx context.Context, cfg config.Config, logger *slog.Logger) error {
 		return err
 	}
 
+	az, err := authz.NewEvaluator(authz.DefaultPolicy())
+	if err != nil {
+		return err
+	}
+	enforcer := authz.NewEnforcer(az, identity.PlatformPrincipal, logger)
+	mount := func(r chi.Router) {
+		ids.Routes(r)
+		enforcer.Routes(r, ids.RequireMFA)
+	}
+
 	ln, err := net.Listen("tcp", cfg.HTTPAddr)
 	if err != nil {
 		return fmt.Errorf("listen %s: %w", cfg.HTTPAddr, err)
 	}
-	return Serve(ctx, ln, cfg, logger, ids.Routes, database.Checker("control_plane_db", pool))
+	return Serve(ctx, ln, cfg, logger, mount, database.Checker("control_plane_db", pool))
 }
 
 // Serve serves on ln until ctx is cancelled, then marks readiness as draining

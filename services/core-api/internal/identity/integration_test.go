@@ -15,11 +15,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	_ "github.com/jackc/pgx/v5/stdlib"
 
+	"github.com/Intruder-tech/Hosty/services/core-api/internal/authz"
 	"github.com/Intruder-tech/Hosty/services/core-api/internal/config"
 	"github.com/Intruder-tech/Hosty/services/core-api/internal/health"
 	"github.com/Intruder-tech/Hosty/services/core-api/internal/httpserver"
@@ -117,7 +119,14 @@ func newEnv(t *testing.T) *env {
 		t.Fatal(err)
 	}
 	router := httpserver.NewRouter(appCfg, httpserver.Deps{
-		Logger: discard, Health: health.New(discard, time.Second), Mount: ids.Routes,
+		Logger: discard, Health: health.New(discard, time.Second), Mount: func(r chi.Router) {
+			ids.Routes(r)
+			az, err := authz.NewEvaluator(authz.DefaultPolicy())
+			if err != nil {
+				t.Fatal(err)
+			}
+			authz.NewEnforcer(az, PlatformPrincipal, discard).Routes(r, ids.RequireMFA)
+		},
 	})
 	srv := httptest.NewServer(router)
 	t.Cleanup(srv.Close)
