@@ -15,15 +15,21 @@ Control plane must not hold customer business records beyond what billing and ro
 
 - Shared tier: many tenant DBs on a shared PostgreSQL cluster.
 - Dedicated tier: tenant DB on its own cluster (enterprise).
-- `tenant_db_assignments` in the control plane maps org → cluster → database name. Shared-to-dedicated migration = dump/restore or logical replication, then routing switch under maintenance lock (Phase 2+ design).
+- `tenant_databases` in the control plane (unit 1.8) maps org → cluster → database name. Shared-to-dedicated migration = dump/restore or logical replication, then routing switch under maintenance lock (Phase 2+ design).
 
 ## Credentials and routing
 
 - Each tenant DB has its own login role with privileges limited to that database. No shared superuser at runtime.
 - Credentials stored in the secret store, fetched by core-api on demand, cached in memory with TTL, rotatable.
 - Control plane (unit 1.7): with a secret store configured, the runtime URL carries no password. The pool reads `core-api/control-plane-db` (field `password`) for every new connection, so rotating it means `ALTER ROLE cp_app PASSWORD ...` followed by a new secret version, with no restart. Existing connections are unaffected.
-- Connection pools keyed by tenant; bounded per tenant and globally. Idle pools evicted. Pooler choice (in-process `pgxpool` only vs PgBouncer) is **Pending**, driven by expected tenant count per cluster.
-- Tenant resolution: authenticated principal → membership → organization id → assignment lookup. Request-supplied tenant ids are only hints that must match.
+- Tenant connection routing (validated, unit 1.9): `tenancy.Router` hands out connections for an authenticated organization-realm principal only. The organization id comes from the principal, and the database, role and secret path are derived from it, never from the request or from the stored secret.
+  - One `pgxpool` per tenant, signed in as the tenant's runtime role: at most 5 connections by default, never above the role's limit of 20. At most 100 pools (least recently used closed beyond that); pools idle for 10 minutes are closed by a sweep every minute.
+  - Sessions: `statement_timeout` 5 s, `idle_in_transaction_session_timeout` 60 s, 5 s connect timeout.
+  - Every new connection reads `tenant_identity` and must find the organization id, its own database name and its own role, or it is refused (`ErrIdentityMismatch`).
+  - Only `active` organizations on the router's cluster are served. Status is trusted for 15 s, then checked again, so a suspension stops new acquisitions within that time and closes the pool.
+  - The password is read from `tenants/<id>/db` for every new connection. A store outage falls back to the last value read; a revoked or missing secret fails closed.
+  - Pooler choice (in-process `pgxpool` only vs PgBouncer) is still **Pending**, driven by expected tenant count per cluster.
+- Tenant resolution: authenticated principal → membership → organization id → `tenant_databases` lookup. Request-supplied tenant ids are only hints that must match (organization membership comes in Phase 2).
 
 ## Migrations
 

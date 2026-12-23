@@ -19,7 +19,7 @@ Status: **Initial** (Phase 0). Method: trust boundaries + STRIDE. Revisit at the
 | B1 | Internet → edge/core-api | Credential stuffing, DoS, injection, session theft | Rate limits on auth, Argon2id, MFA, secure cookies, input validation, body size caps, timeouts |
 | B2 | Org user → org resources | IDOR, cross-tenant access, privilege escalation | Tenant derived from principal, resource-level authz, default deny, tenant-isolation tests per endpoint |
 | B3 | Org identity → platform-admin functions | Direct API calls to platform routes, modified frontend | Separate realm, separate routes and origin, server-side realm check, MFA, audit |
-| B4 | core-api → tenant DBs | Wrong-tenant routing, shared credentials, SQL injection | Per-tenant DB roles, routing from control plane, parameterized queries only, pool keyed by tenant |
+| B4 | core-api → tenant DBs | Wrong-tenant routing, shared credentials, SQL injection | Per-tenant DB roles, routing from control plane, parameterized queries only, pool keyed by tenant. Validated in units 1.8 and 1.9: names derived from the organization id under a database constraint; identity checked on every connection; isolation harness |
 | B5 | core-api → workers | Workers acting beyond task scope | Short-lived scoped task credentials, workers have no standing DB access to other tenants |
 | B6 | AI runtime → model providers | Data leaving approved region, provider fallback leak | Region/sensitivity-aware routing, fallback restricted to approved providers, redaction |
 | B7 | Model output → tools | Prompt injection, indirect instructions, unauthorized actions | Action pipeline (`AI_ENGINE.md`), schema validation, authorization independent of model, human approval for high risk |

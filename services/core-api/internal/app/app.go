@@ -92,6 +92,17 @@ func Run(ctx context.Context, cfg config.Config, logger *slog.Logger) error {
 	go recorder.LogAnchors(ctx, pool, auditAnchorInterval)
 	if prov != nil {
 		go prov.Run(ctx, provisionInterval)
+		// Organization-realm routes (Phase 2) take their database
+		// connections from the router; it is started here so its
+		// configuration is checked at startup.
+		router, err := tenancy.NewRouter(orgs, tenancy.RouterOptions{
+			Cluster: tenancy.Cluster{Name: tenantCluster, URL: cfg.TenantClusterURL},
+			Secrets: creds.store,
+		}, logger)
+		if err != nil {
+			return err
+		}
+		go router.Run(ctx, routerSweepInterval)
 	}
 
 	ln, err := net.Listen("tcp", cfg.HTTPAddr)
@@ -143,6 +154,8 @@ const (
 	// provisionInterval is how often the worker looks for pending
 	// organizations without being woken (also resumes interrupted runs).
 	provisionInterval = 30 * time.Second
+	// routerSweepInterval is how often idle tenant pools are closed.
+	routerSweepInterval = time.Minute
 )
 
 // newProvisioner returns the tenant provisioner, or nil when no tenant

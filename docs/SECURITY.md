@@ -89,6 +89,16 @@ MFA is mandatory: every privileged route requires an `aal` 2 session (`RequireMF
 - **Audit:** `tenancy.organization.created` (platform admin, same transaction), `tenancy.provisioning.retried`, `tenancy.provisioning.succeeded` and `tenancy.provisioning.failed` (actor `system`/`tenant-provisioner`).
 - **Limits:** core-api holds the provisioner credential, and with it owner-level access to every tenant database. Moving provisioning into a separate worker with its own identity is planned with the deployment topology (D-5). Organization creation is limited only by platform-admin authorization until rate limiting (unit 1.10). Tenant audit chains start with the first tenant business events (Phase 2). Suspension and deprovisioning are Phase 2.
 
+## Tenant connection routing (validated, unit 1.9)
+
+`tenancy.Router` (details: `DATABASE.md` → "Credentials and routing") is the only path from core-api to tenant data.
+
+- **Tenant from identity only:** `Acquire` takes the authenticated principal. Platform admins, principals without an organization and malformed organization ids are refused (`ErrNotTenantPrincipal`). Unknown, provisioning, failed and suspended organizations are refused (`ErrTenantUnavailable`), as are records placed on another cluster.
+- **Identity check on every connection:** a database that does not identify as the organization is refused. This catches misplaced restores and naming mistakes (tested by rewriting the identity behind an open pool).
+- **Isolation harness:** `TestRouterRoutesEachPrincipalToItsOwnDatabase` runs, as each tenant against the other, cross-database queries; `SET ROLE` and `SET SESSION AUTHORIZATION` to the other tenant's or its own owner role; reads of `pg_authid` and server files; `COPY TO PROGRAM`; `CREATE EXTENSION`; DDL and TEMP tables; role and database changes; changes to `tenant_identity`; and terminating the other tenant's backends. Each is refused with `42501` or `0A000`, and both tenants' connections survive.
+- **Bounded:** per-tenant pools sit below the role's connection limit, and the number of pools is bounded with LRU and idle eviction. Statement and idle-in-transaction timeouts are set on every session.
+- **Limits:** the `pg_database` and `pg_roles` catalogs are readable by every role, so a tenant can list other tenants' database and role names. Those names are derived from organization ids and hold no customer data, but a tenant can still count the organizations on a cluster. Hiding them needs per-tenant clusters (dedicated tier) or catalog restrictions that PostgreSQL does not support cleanly. No organization-realm route uses the router yet (Phase 2).
+
 ## Required controls (implementation phase)
 
 | Control | Phase |

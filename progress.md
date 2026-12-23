@@ -2,7 +2,7 @@
 
 Single-page progress tracker. **Updated at the end of every logical unit and every phase** as a mandatory step of the development loop (see `CLAUDE.md` → "Progress tracking"). Detailed per-capability status: `docs/IMPLEMENTATION_STATUS.md`.
 
-Last updated: 2026-12-23 · Current phase: **Phase 1 in progress** · Next: **unit 1.9 (tenant routing + isolation tests)**
+Last updated: 2026-12-23 · Current phase: **Phase 1 in progress** · Next: **unit 1.10 (distributed rate limiting)**
 
 ## Phase overview
 
@@ -37,8 +37,8 @@ Phase 1 units (from `docs/ROADMAP.md`):
 | 1.6 | Tamper-evident audit log | Complete (pushed) |
 | 1.7 | Secret store integration | Complete (pushed) |
 | 1.8 | Tenant provisioning | Complete (pushed) |
-| 1.9 | Tenant routing + isolation tests | Next |
-| 1.10 | Distributed rate limiting | Not started |
+| 1.9 | Tenant routing + isolation tests | Complete (pushed) |
+| 1.10 | Distributed rate limiting | Next |
 
 ## Blockers
 
@@ -183,4 +183,23 @@ Resolved: D-4 identity built in-house on vetted libraries (owner, 2026-12-22; AD
 - govulncheck clean.
 - Correction to unit 1.7: moving the `migrate`/`admin` operator credential into the store needs a separate operator identity, so it waits for the deployment topology (D-5) rather than this unit.
 - Known limits (SECURITY.md): core-api holds the provisioner credential (a separate provisioning worker is planned with D-5); suspension, deprovisioning and tenant audit chains are Phase 2.
+
+### 2026-12-23 — Unit 1.9
+
+- New `tenancy.Router`, the only path from core-api to tenant data:
+  - it takes the authenticated organization-realm principal; database, role and secret path are derived from the organization id;
+  - one bounded `pgxpool` per tenant, as its runtime role (default 5 connections, capped by the role's limit of 20), at most 100 pools with LRU and idle eviction;
+  - session `statement_timeout` 5 s and `idle_in_transaction_session_timeout` 60 s;
+  - `tenant_identity` checked on every new connection;
+  - only `active` organizations on the router's cluster are served, with status re-checked after 15 s (a suspension closes the pool);
+  - the password is read from `tenants/<id>/db` for each new connection, falling back to the last value read only on a store outage;
+  - one opener per tenant, with waiters sharing its result.
+- Wired into core-api startup when a tenant cluster is configured. Its first consumers are the organization-realm routes in Phase 2.
+- Tenant-isolation harness (`TestRouterRoutesEachPrincipalToItsOwnDatabase`): 19 escape attempts per tenant (cross-database queries, role switching, catalog and server-file access, programs, extensions, DDL, identity changes, terminating the other tenant's backends). All are refused with 42501 or 0A000.
+- Verified:
+  - 14 router tests; full suite on Windows (no skips) and with `-race` on Linux; govulncheck clean;
+  - mutation testing: 20 of 20 killed after 3 tests were added for survivors, and 1 equivalent mutant removed as dead code;
+  - live stack: core-api starts with the router, readiness ok, no error or warning logs.
+- Known limit (SECURITY.md): tenants can list other tenants' database and role names in the shared catalogs (derived from organization ids, no customer data).
+- Housekeeping: a mutation run killed by the host for low memory left `router.go` mutated and left test databases behind. Both were restored or removed before verification, and the mutation script now uses a 120 s test timeout.
 
