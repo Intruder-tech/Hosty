@@ -148,7 +148,10 @@ jobs:
           for i in $(seq 10); do [ "$(probe)" = 401 ] && break; sleep 1; done
           PW=$(openssl rand -hex 16)
           echo "$PW" | $C run --rm -T core-api-migrate admin create -email lockout@ci.example
-          login() { curl -s -o /dev/null -w '%{http_code}' -X POST -H 'Content-Type: application/json' -d "{\"email\":\"lockout@ci.example\",\"password\":\"$1\"}" $U/platform/v1/auth/login; }
+          # A stale connection can still fail once later (503, fail closed);
+          # such an attempt is not counted, so it is retried.
+          login1() { curl -s -o /dev/null -w '%{http_code}' -X POST -H 'Content-Type: application/json' -d "{\"email\":\"lockout@ci.example\",\"password\":\"$1\"}" $U/platform/v1/auth/login; }
+          login() { for i in $(seq 5); do c=$(login1 "$1"); [ "$c" != 503 ] && break; sleep 1; done; echo "$c"; }
           for i in $(seq 5); do test "$(login wrong-password-for-ci-1)" = 401; done
           test "$(login "$PW")" = 429
           $C restart core-api

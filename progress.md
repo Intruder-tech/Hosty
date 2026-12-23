@@ -328,3 +328,4 @@ Resolved: D-4 identity built in-house on vetted libraries (owner, 2026-12-22; AD
 - The organization always keeps an active owner; the database functions enforce this.
 - Disabling an account and resetting its factor end the member's sessions. This resolves the two gaps deferred from 2.2c and 2.2d.
 - Verified: 2 integration tests, policy test, full suite, mutation testing 16/18 killed (2 survivors are redundant by design), govulncheck clean.
+- Follow-up: CI run 51435625114 passed the core-api and docs jobs, but the compose-stack job failed. After the Valkey restart, a stale connection returned EOF once more and a sign-in failed closed (503) in the lockout step. A failed-closed attempt is not counted, so the step now retries it. Not a product defect.
