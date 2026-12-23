@@ -27,6 +27,8 @@ type orgEnv struct {
 	svc *OrgService
 	h   *Hasher
 	srv *httptest.Server
+
+	clock time.Time // the service's TOTP clock
 }
 
 var orgIP = netip.MustParseAddr("192.0.2.10")
@@ -37,6 +39,7 @@ func newOrgEnv(t *testing.T, limits Lockouts) *orgEnv {
 	h := NewHasher(testParams, 2)
 	svc, err := NewOrgService(tenanttest.Ctx(t), te.CP, te.Router, OrgOptions{
 		IdleTimeout: 30 * time.Minute, MaxAge: 12 * time.Hour, Hasher: h, Limits: limits,
+		MFAKey: testOrgMFAKey,
 	}, discard)
 	if err != nil {
 		t.Fatal(err)
@@ -54,8 +57,12 @@ func newOrgEnv(t *testing.T, limits Lockouts) *orgEnv {
 		Logger: discard, Health: health.New(discard, time.Second), Mount: func(r chi.Router) { svc.Routes(r) },
 	}))
 	t.Cleanup(srv.Close)
-	return &orgEnv{t: t, te: te, svc: svc, h: h, srv: srv}
+	e := &orgEnv{t: t, te: te, svc: svc, h: h, srv: srv, clock: time.Now().Truncate(time.Second)}
+	svc.now = func() time.Time { return e.clock }
+	return e
 }
+
+var testOrgMFAKey = []byte("0123456789abcdef0123456789abcdef")
 
 // addUser creates an account as the superuser: the runtime role cannot
 // create accounts (that arrives with invitations, unit 2.4).
@@ -123,7 +130,7 @@ func TestOrgLoginIsBoundToItsOrganization(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if ses.OrganizationID != acme.ID || ses.OrganizationSlug != "acme" || ses.UserID != ua || ses.AAL != 1 || ses.ID == "" {
+	if ses.OrganizationID != acme.ID || ses.OrganizationSlug != "acme" || ses.UserID != ua || ses.AAL != 1 || ses.ID == "" || ses.MFAEnrolled {
 		t.Fatalf("session: %+v", ses)
 	}
 	got, err := e.svc.Authenticate(ctx, tok)
@@ -159,16 +166,21 @@ func TestOrgLoginIsBoundToItsOrganization(t *testing.T) {
 	}
 
 	// Each sign-in is recorded in its organization's own chain.
-	if a := e.te.TenantActions(t, acme.ID); len(a) != 1 || a[0] != "identity.login.succeeded" {
+	if a := e.te.TenantActions(t, acme.ID); len(a) != 1 || a[0] != "identity.login.password_accepted" {
 		t.Fatalf("acme chain: %v", a)
 	}
-	if a := e.te.TenantActions(t, globex.ID); len(a) != 2 || a[0] != "identity.login.failed" || a[1] != "identity.login.succeeded" {
+	if a := e.te.TenantActions(t, globex.ID); len(a) != 2 || a[0] != "identity.login.failed" || a[1] != "identity.login.password_accepted" {
 		t.Fatalf("globex chain: %v", a)
 	}
+	// The sign-in time is recorded once MFA completes; a password-only
+	// session is short.
 	su := e.te.Superuser(t, acme.ID)
 	var lastLogin *time.Time
-	if err := su.QueryRow(ctx, `SELECT last_login_at FROM users WHERE id = $1`, ua).Scan(&lastLogin); err != nil || lastLogin == nil {
-		t.Fatalf("last_login_at: %v %v", lastLogin, err)
+	if err := su.QueryRow(ctx, `SELECT last_login_at FROM users WHERE id = $1`, ua).Scan(&lastLogin); err != nil || lastLogin != nil {
+		t.Fatalf("last_login_at after the password: %v %v", lastLogin, err)
+	}
+	if until := time.Until(ses.ExpiresAt); until > pendingMaxAge || until < pendingMaxAge-time.Minute {
+		t.Fatalf("password-only session lasts %v", until)
 	}
 	var entry string
 	if err := su.QueryRow(ctx, `SELECT concat_ws(' ', actor_type, actor_id, target_id, details::text) FROM audit_log`).Scan(&entry); err != nil ||

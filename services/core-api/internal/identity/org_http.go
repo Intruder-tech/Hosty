@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/netip"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -47,7 +48,30 @@ func (s *OrgService) Routes(r chi.Router) {
 			r.Use(s.RequireSession)
 			r.Get("/session", s.handleSession)
 			r.Post("/logout", s.handleLogout)
+			r.Post("/mfa/totp/enrollment", s.handleTOTPEnroll)
+			r.Post("/mfa/totp/enrollment/confirm", s.handleTOTPConfirm)
+			r.Post("/mfa/totp/verify", s.handleTOTPVerify)
+			r.Post("/mfa/recovery-codes/verify", s.handleRecoveryVerify)
+			r.Post("/mfa/recovery-codes", s.handleRecoveryRegenerate)
 		})
+	})
+}
+
+// RequireMFA admits only sessions that completed multi-factor
+// authentication (aal 2). Use it after RequireSession on every
+// organization route except sign-in and MFA itself.
+func (s *OrgService) RequireMFA(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ses, ok := OrgSessionFromContext(r.Context())
+		if !ok {
+			httpserver.WriteProblem(w, r, http.StatusUnauthorized, "authentication required")
+			return
+		}
+		if ses.AAL < 2 {
+			httpserver.WriteProblem(w, r, http.StatusForbidden, "multi-factor authentication required")
+			return
+		}
+		next.ServeHTTP(w, r)
 	})
 }
 
@@ -82,24 +106,27 @@ type orgLoginRequest struct {
 
 type orgSessionResponse struct {
 	User struct {
-		ID string `json:"id"`
+		ID          string `json:"id"`
+		MFAEnrolled bool   `json:"mfa_enrolled"`
 	} `json:"user"`
 	Organization struct {
 		ID   string `json:"id"`
 		Slug string `json:"slug"`
 	} `json:"organization"`
 	Session struct {
-		ID        string    `json:"id"`
-		AAL       int       `json:"aal"`
-		ExpiresAt time.Time `json:"expires_at"`
+		ID          string    `json:"id"`
+		AAL         int       `json:"aal"`
+		MFARequired bool      `json:"mfa_required"`
+		ExpiresAt   time.Time `json:"expires_at"`
 	} `json:"session"`
 }
 
 func orgView(ses OrgSession) orgSessionResponse {
 	var v orgSessionResponse
-	v.User.ID = ses.UserID
+	v.User.ID, v.User.MFAEnrolled = ses.UserID, ses.MFAEnrolled
 	v.Organization.ID, v.Organization.Slug = ses.OrganizationID, ses.OrganizationSlug
 	v.Session.ID, v.Session.AAL, v.Session.ExpiresAt = ses.ID, ses.AAL, ses.ExpiresAt.UTC()
+	v.Session.MFARequired = ses.AAL < 2
 	return v
 }
 
@@ -129,16 +156,122 @@ func (s *OrgService) handleLogin(w http.ResponseWriter, r *http.Request) {
 		httpserver.WriteProblem(w, r, http.StatusServiceUnavailable, "")
 		return
 	}
+	setOrgCookie(w, tok, ses)
+	writeJSON(w, http.StatusOK, orgView(ses))
+}
+
+func setOrgCookie(w http.ResponseWriter, tok string, ses OrgSession) {
 	http.SetCookie(w, &http.Cookie{
 		Name: OrgCookieName, Value: tok, Path: "/", MaxAge: int(time.Until(ses.ExpiresAt).Seconds()),
 		Secure: true, HttpOnly: true, SameSite: http.SameSiteStrictMode,
 	})
-	writeJSON(w, http.StatusOK, orgView(ses))
 }
 
 func (s *OrgService) handleSession(w http.ResponseWriter, r *http.Request) {
 	ses, _ := OrgSessionFromContext(r.Context())
+	enrolled, err := s.MFAEnrolled(r.Context(), ses)
+	if err != nil {
+		s.logger.ErrorContext(r.Context(), "organization session lookup failed", "error", err.Error())
+		httpserver.WriteProblem(w, r, http.StatusServiceUnavailable, "")
+		return
+	}
+	ses.MFAEnrolled = enrolled
 	writeJSON(w, http.StatusOK, orgView(ses))
+}
+
+type orgMFAResponse struct {
+	orgSessionResponse
+	RecoveryCodes          []string `json:"recovery_codes,omitempty"`
+	RecoveryCodesRemaining *int     `json:"recovery_codes_remaining,omitempty"`
+}
+
+func (s *OrgService) handleTOTPEnroll(w http.ResponseWriter, r *http.Request) {
+	ses, _ := OrgSessionFromContext(r.Context())
+	secret, uri, err := s.BeginTOTPEnrollment(r.Context(), ses)
+	if err != nil {
+		s.writeMFAError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, enrollmentResponse{Secret: secret, OTPAuthURI: uri})
+}
+
+func (s *OrgService) handleTOTPConfirm(w http.ResponseWriter, r *http.Request) {
+	s.handleStepUp(w, r, s.ConfirmTOTPEnrollment)
+}
+
+func (s *OrgService) handleTOTPVerify(w http.ResponseWriter, r *http.Request) {
+	s.handleStepUp(w, r, s.VerifyTOTP)
+}
+
+func (s *OrgService) handleRecoveryVerify(w http.ResponseWriter, r *http.Request) {
+	s.handleStepUp(w, r, s.VerifyRecoveryCode)
+}
+
+func (s *OrgService) handleStepUp(w http.ResponseWriter, r *http.Request,
+	verify func(context.Context, OrgSession, string, netip.Addr, string) (OrgMFAResult, error)) {
+	code, ok := decodeCode(w, r)
+	if !ok {
+		return
+	}
+	ses, _ := OrgSessionFromContext(r.Context())
+	res, err := verify(r.Context(), ses, code, clientIP(r), r.UserAgent())
+	if err != nil {
+		s.writeMFAError(w, r, err)
+		return
+	}
+	setOrgCookie(w, res.Token, res.Session) // the old token is already revoked
+	writeJSON(w, http.StatusOK, orgMFAResponse{
+		orgSessionResponse:     orgView(res.Session),
+		RecoveryCodes:          res.RecoveryCodes,
+		RecoveryCodesRemaining: res.RecoveryCodesRemaining,
+	})
+}
+
+func (s *OrgService) handleRecoveryRegenerate(w http.ResponseWriter, r *http.Request) {
+	code, ok := decodeCode(w, r)
+	if !ok {
+		return
+	}
+	ses, _ := OrgSessionFromContext(r.Context())
+	codes, err := s.RegenerateRecoveryCodes(r.Context(), ses, code)
+	if err != nil {
+		s.writeMFAError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, struct {
+		RecoveryCodes []string `json:"recovery_codes"`
+	}{codes})
+}
+
+// writeMFAError maps service errors. A wrong code leaves the session valid,
+// so it is reported as 401 without clearing the cookie.
+func (s *OrgService) writeMFAError(w http.ResponseWriter, r *http.Request, err error) {
+	if writeUnavailable(w, r, err) {
+		return
+	}
+	switch {
+	case errors.Is(err, ErrThrottled):
+		w.Header().Set("Retry-After", "900")
+		httpserver.WriteProblem(w, r, http.StatusTooManyRequests, "too many failed attempts; try again later")
+	case errors.Is(err, ErrInvalidCode):
+		httpserver.WriteProblem(w, r, http.StatusUnauthorized, "invalid verification code")
+	case errors.Is(err, ErrMFALocked):
+		httpserver.WriteProblem(w, r, http.StatusForbidden, "authenticator locked after repeated failures; use a recovery code")
+	case errors.Is(err, ErrMFARequired):
+		httpserver.WriteProblem(w, r, http.StatusForbidden, "multi-factor authentication required")
+	case errors.Is(err, ErrMFAEnrolled):
+		httpserver.WriteProblem(w, r, http.StatusConflict, "an authenticator is already enrolled")
+	case errors.Is(err, ErrMFANotEnrolled):
+		httpserver.WriteProblem(w, r, http.StatusConflict, "no authenticator enrolled")
+	case errors.Is(err, ErrUnauthenticated):
+		clearOrgCookie(w)
+		httpserver.WriteProblem(w, r, http.StatusUnauthorized, "authentication required")
+	default:
+		if r.Context().Err() == nil {
+			s.logger.ErrorContext(r.Context(), "organization mfa request failed", "error", err.Error())
+		}
+		httpserver.WriteProblem(w, r, http.StatusServiceUnavailable, "")
+	}
 }
 
 func (s *OrgService) handleLogout(w http.ResponseWriter, r *http.Request) {

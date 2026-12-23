@@ -157,6 +157,7 @@ func newPlatform(ctx context.Context, cfg config.Config, creds credentials, pool
 		MaxAge:      cfg.OrgSessionMaxAge,
 		Hasher:      ids.Hasher(),
 		Limits:      limits,
+		MFAKey:      creds.mfaKey,
 	}, logger)
 	if err != nil {
 		return platform{}, err

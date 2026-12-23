@@ -47,6 +47,9 @@ type OrgOptions struct {
 	Hasher *Hasher
 	// Limits keeps the failure lockouts; nil keeps them in process.
 	Limits Lockouts
+	// MFAKey is the MFA master key (MFAKeyLen bytes), shared with the
+	// platform Service; organization factors use their own subkeys.
+	MFAKey []byte
 }
 
 // OrgSession is an authenticated organization session.
@@ -57,6 +60,9 @@ type OrgSession struct {
 	UserID           string
 	AAL              int
 	ExpiresAt        time.Time
+	// MFAEnrolled is filled in where it was looked up (sign-in, step-up,
+	// the session route); it is not stored with the session.
+	MFAEnrolled bool
 }
 
 // Principal is the session's principal: the organization comes from the
@@ -71,10 +77,12 @@ type OrgService struct {
 	cp        *pgxpool.Pool
 	tenants   TenantConnector
 	hasher    *Hasher
+	keys      *mfaKeys
 	limits    Lockouts
 	dummyHash string
 	opts      OrgOptions
 	logger    *slog.Logger
+	now       func() time.Time // TOTP clock
 }
 
 // NewOrgService builds an OrgService over the control-plane runtime pool.
@@ -84,6 +92,10 @@ func NewOrgService(ctx context.Context, cp *pgxpool.Pool, tenants TenantConnecto
 	}
 	if opts.IdleTimeout <= 0 || opts.MaxAge < opts.IdleTimeout {
 		return nil, errors.New("identity: organization sessions need an idle timeout and a max age at least as long")
+	}
+	keys, err := newRealmKeys(opts.MFAKey, orgMFARealm)
+	if err != nil {
+		return nil, err
 	}
 	if opts.Hasher == nil {
 		opts.Hasher = NewHasher(DefaultArgon2Params, hashConcurrency)
@@ -96,16 +108,19 @@ func NewOrgService(ctx context.Context, cp *pgxpool.Pool, tenants TenantConnecto
 	if err != nil {
 		return nil, fmt.Errorf("identity: dummy hash: %w", err)
 	}
-	return &OrgService{cp: cp, tenants: tenants, hasher: opts.Hasher, limits: limits, dummyHash: dummy, opts: opts, logger: logger}, nil
+	opts.MFAKey = nil // the subkeys are all that is kept
+	return &OrgService{cp: cp, tenants: tenants, hasher: opts.Hasher, keys: keys, limits: limits, dummyHash: dummy, opts: opts, logger: logger, now: time.Now}, nil
 }
 
 // Hasher returns the Service's password hasher, to share with OrgService.
 func (s *Service) Hasher() *Hasher { return s.hasher }
 
-// Login checks an organization account's password and opens a session in
-// that organization. It returns the session token, which the caller hands
-// to the client and must never log. Unknown organizations, unknown accounts
-// and wrong passwords all return ErrInvalidCredentials.
+// Login checks an organization account's password and opens a
+// password-only session (aal 1, at most pendingMaxAge) in that
+// organization, which can only complete MFA. It returns the session token,
+// which the caller hands to the client and must never log. Unknown
+// organizations, unknown accounts and wrong passwords all return
+// ErrInvalidCredentials.
 func (s *OrgService) Login(ctx context.Context, orgSlug, email, password string, ip netip.Addr, userAgent string) (string, OrgSession, error) {
 	slug := strings.ToLower(strings.TrimSpace(orgSlug))
 	email = NormalizeEmail(email)
@@ -180,16 +195,24 @@ func (s *OrgService) Login(ctx context.Context, orgSlug, email, password string,
 		return fail("account_disabled", tenant, orgID, userID)
 	}
 
+	enrolled, err := userMFAEnrolled(ctx, tenant, userID)
+	if err != nil {
+		return "", OrgSession{}, err
+	}
 	tok, tokHash, err := newToken()
 	if err != nil {
 		return "", OrgSession{}, err
 	}
-	ses, err := s.createSession(ctx, orgID, slug, userID, tokHash, ip, userAgent)
+	ses, err := s.createSession(ctx, s.cp, sessionTerms{
+		aal: 1, idle: min(pendingIdle, s.opts.IdleTimeout), maxAge: min(pendingMaxAge, s.opts.MaxAge),
+	}, orgID, slug, userID, tokHash, ip, userAgent)
 	if err != nil {
 		return "", OrgSession{}, fmt.Errorf("identity: create session: %w", err)
 	}
-	// The sign-in and its record commit together in the tenant database; if
-	// they cannot, the session is revoked and the sign-in fails.
+	ses.MFAEnrolled = enrolled
+	// The accepted password and its record commit together in the tenant
+	// database; if they cannot, the session is revoked and the sign-in
+	// fails. The sign-in time is recorded once MFA completes.
 	rehash := ""
 	if s.hasher.NeedsRehash(hash) {
 		if h, err := s.hasher.Hash(ctx, password); err == nil {
@@ -197,15 +220,12 @@ func (s *OrgService) Login(ctx context.Context, orgSlug, email, password string,
 		}
 	}
 	err = pgx.BeginFunc(ctx, tenant, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `UPDATE users SET last_login_at = now() WHERE id = $1`, userID); err != nil {
-			return err
-		}
 		if rehash != "" {
 			if _, err := tx.Exec(ctx, `UPDATE users SET password_hash = $2, updated_at = now() WHERE id = $1`, userID, rehash); err != nil {
 				return err
 			}
 		}
-		_, err := audit.TenantChain(orgID).Append(ctx, tx, orgEvent(ses, "identity.login.succeeded", audit.Success, ip))
+		_, err := audit.TenantChain(orgID).Append(ctx, tx, orgEvent(ses, "identity.login.password_accepted", audit.Success, ip, nil))
 		return err
 	})
 	if err != nil {
@@ -217,7 +237,7 @@ func (s *OrgService) Login(ctx context.Context, orgSlug, email, password string,
 	if err := s.limits.Reset(ctx, orgAccountLockout, accountKey); err != nil {
 		s.logger.WarnContext(ctx, "lockout reset failed", "lockout", orgAccountLockout.Name, "error", err.Error())
 	}
-	s.logger.InfoContext(ctx, "organization sign-in", "organization_id", orgID, "user_id", userID, "session_id", ses.ID)
+	s.logger.InfoContext(ctx, "organization password accepted; MFA pending", "organization_id", orgID, "user_id", userID, "session_id", ses.ID)
 	return tok, ses, nil
 }
 
@@ -264,22 +284,28 @@ func (s *OrgService) Logout(ctx context.Context, ses OrgSession, ip netip.Addr) 
 		return nil
 	}
 	defer tenant.Release()
-	s.recordTenant(ctx, tenant, ses.OrganizationID, orgEvent(ses, "identity.session.logout", audit.Success, ip))
+	s.recordTenant(ctx, tenant, ses.OrganizationID, orgEvent(ses, "identity.session.logout", audit.Success, ip, nil))
 	return nil
 }
 
-func (s *OrgService) createSession(ctx context.Context, orgID, slug, userID string, tokenHash []byte, ip netip.Addr, userAgent string) (OrgSession, error) {
+// sessionTerms are a new session's assurance level and lifetimes.
+type sessionTerms struct {
+	aal          int
+	idle, maxAge time.Duration
+}
+
+func (s *OrgService) createSession(ctx context.Context, db Execer, terms sessionTerms, orgID, slug, userID string, tokenHash []byte, ip netip.Addr, userAgent string) (OrgSession, error) {
 	var ipArg any
 	if ip.IsValid() {
 		ipArg = ip.String()
 	}
 	userAgent = clipUserAgent(userAgent)
 	ses := OrgSession{OrganizationSlug: slug}
-	err := s.cp.QueryRow(ctx, `
+	err := db.QueryRow(ctx, `
 		INSERT INTO org_sessions (organization_id, user_id, token_hash, aal, idle_expires_at, expires_at, client_ip, user_agent)
-		VALUES ($1, $2, $3, 1, now() + make_interval(secs => $4), now() + make_interval(secs => $5), $6::inet, NULLIF($7, ''))
+		VALUES ($1, $2, $3, $8, now() + make_interval(secs => $4), now() + make_interval(secs => $5), $6::inet, NULLIF($7, ''))
 		RETURNING id::text, organization_id::text, user_id::text, aal, expires_at`,
-		orgID, userID, tokenHash, s.opts.IdleTimeout.Seconds(), s.opts.MaxAge.Seconds(), ipArg, userAgent).
+		orgID, userID, tokenHash, terms.idle.Seconds(), terms.maxAge.Seconds(), ipArg, userAgent, terms.aal).
 		Scan(&ses.ID, &ses.OrganizationID, &ses.UserID, &ses.AAL, &ses.ExpiresAt)
 	return ses, err
 }
@@ -301,11 +327,15 @@ func (s *OrgService) recordTenant(ctx context.Context, tenant *pgxpool.Conn, org
 	}
 }
 
-func orgEvent(ses OrgSession, action, outcome string, ip netip.Addr) audit.Entry {
+func orgEvent(ses OrgSession, action, outcome string, ip netip.Addr, details map[string]string) audit.Entry {
+	d := map[string]string{"session_id": ses.ID}
+	for k, v := range details {
+		d[k] = v
+	}
 	return audit.Entry{
 		ActorType: audit.ActorOrgUser, ActorID: ses.UserID,
 		Action: action, Outcome: outcome,
 		TargetType: "user", TargetID: ses.UserID,
-		IP: ipString(ip), Details: map[string]string{"session_id": ses.ID},
+		IP: ipString(ip), Details: d,
 	}
 }

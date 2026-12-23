@@ -35,7 +35,7 @@ tags:
   - name: organizations
     description: Organization lifecycle and tenant provisioning.
   - name: org-auth
-    description: Organization account sign-in and sessions.
+    description: Organization account sign-in, sessions and multi-factor authentication.
 security:
   - adminSession: []
 paths:
@@ -677,8 +677,10 @@ paths:
       summary: Sign in to an organization
       description: |
         Checks the password of an account in the named organization (its slug)
-        and opens a session in that organization (`aal` 1). The organization of
-        every later request comes from the session. Unknown organization,
+        and opens a password-only session in that organization (`aal` 1, at
+        most 10 minutes) that can only complete MFA: enroll when
+        `mfa_enrolled` is false, otherwise verify. The organization of every
+        later request comes from the session. Unknown organization,
         unknown account, wrong password and disabled account return the same
         401. Lockouts: 5 failures per organization and email, 20 per client
         address, in 15 minutes.
@@ -741,6 +743,145 @@ paths:
         "204": { description: Signed out. }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/CrossSite" }
+        "415": { $ref: "#/components/responses/NotJSON" }
+        "429": { $ref: "#/components/responses/TooManyRequests" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+  /org/v1/auth/mfa/totp/enrollment:
+    post:
+      tags: [org-auth]
+      security:
+        - orgSession: []
+      operationId: orgBeginTOTPEnrollment
+      summary: Start TOTP enrollment
+      description: |
+        Only while no authenticator is confirmed. A repeat call replaces the
+        pending secret. 409 when an authenticator is already confirmed.
+      responses:
+        "200":
+          description: The pending secret (base32, SHA-1, 6 digits, 30 s).
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [secret, otpauth_uri]
+                properties:
+                  secret: { type: string }
+                  otpauth_uri: { type: string }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/CrossSite" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "415": { $ref: "#/components/responses/NotJSON" }
+        "429": { $ref: "#/components/responses/TooManyRequests" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+  /org/v1/auth/mfa/totp/enrollment/confirm:
+    post:
+      tags: [org-auth]
+      security:
+        - orgSession: []
+      operationId: orgConfirmTOTPEnrollment
+      summary: Confirm TOTP enrollment
+      description: |
+        Confirms the pending secret and replaces the session with a new `aal` 2
+        session (new cookie). Returns 10 recovery codes, shown once.
+      requestBody:
+        $ref: "#/components/requestBodies/Code"
+      responses:
+        "200":
+          description: Enrolled; new session cookie.
+          headers:
+            Set-Cookie:
+              $ref: "#/components/headers/OrgSessionCookie"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OrgStepUpResult"
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/CrossSite" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "415": { $ref: "#/components/responses/NotJSON" }
+        "429": { $ref: "#/components/responses/TooManyRequests" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+  /org/v1/auth/mfa/totp/verify:
+    post:
+      tags: [org-auth]
+      security:
+        - orgSession: []
+      operationId: orgVerifyTOTP
+      summary: Step up with a TOTP code
+      description: Steps the session up to `aal` 2 (new cookie). Each time step is accepted once. 403 when locked after 10 consecutive failures (a recovery code unlocks it).
+      requestBody:
+        $ref: "#/components/requestBodies/Code"
+      responses:
+        "200":
+          description: Stepped up; new session cookie.
+          headers:
+            Set-Cookie:
+              $ref: "#/components/headers/OrgSessionCookie"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OrgStepUpResult"
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "415": { $ref: "#/components/responses/NotJSON" }
+        "429": { $ref: "#/components/responses/TooManyRequests" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+  /org/v1/auth/mfa/recovery-codes/verify:
+    post:
+      tags: [org-auth]
+      security:
+        - orgSession: []
+      operationId: orgVerifyRecoveryCode
+      summary: Step up with a recovery code
+      description: Case, spaces and hyphens are ignored. Consumes the code, unlocks TOTP and steps up to `aal` 2.
+      requestBody:
+        $ref: "#/components/requestBodies/Code"
+      responses:
+        "200":
+          description: Stepped up; new session cookie.
+          headers:
+            Set-Cookie:
+              $ref: "#/components/headers/OrgSessionCookie"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OrgStepUpResult"
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/CrossSite" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "415": { $ref: "#/components/responses/NotJSON" }
+        "429": { $ref: "#/components/responses/TooManyRequests" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+  /org/v1/auth/mfa/recovery-codes:
+    post:
+      tags: [org-auth]
+      security:
+        - orgSession: []
+      operationId: orgRegenerateRecoveryCodes
+      summary: Replace the recovery codes
+      description: Requires `aal` 2 and a current TOTP code. Revokes unused codes and returns 10 new ones.
+      requestBody:
+        $ref: "#/components/requestBodies/Code"
+      responses:
+        "200":
+          description: The new codes.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [recovery_codes]
+                properties:
+                  recovery_codes:
+                    type: array
+                    items: { type: string }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "409": { $ref: "#/components/responses/Conflict" }
         "415": { $ref: "#/components/responses/NotJSON" }
         "429": { $ref: "#/components/responses/TooManyRequests" }
         "503": { $ref: "#/components/responses/Unavailable" }
@@ -891,9 +1032,10 @@ components:
       properties:
         user:
           type: object
-          required: [id]
+          required: [id, mfa_enrolled]
           properties:
             id: { type: string, format: uuid }
+            mfa_enrolled: { type: boolean }
         organization:
           type: object
           required: [id, slug]
@@ -902,11 +1044,22 @@ components:
             slug: { type: string }
         session:
           type: object
-          required: [id, aal, expires_at]
+          required: [id, aal, mfa_required, expires_at]
           properties:
             id: { type: string, format: uuid }
             aal: { type: integer, enum: [1, 2] }
+            mfa_required: { type: boolean }
             expires_at: { type: string, format: date-time }
+    OrgStepUpResult:
+      description: The new `aal` 2 organization session, plus recovery codes when they were just issued or consumed.
+      allOf:
+        - $ref: "#/components/schemas/OrgSessionInfo"
+        - type: object
+          properties:
+            recovery_codes:
+              type: array
+              items: { type: string }
+            recovery_codes_remaining: { type: integer, minimum: 0 }
     StepUpResult:
       description: The new `aal` 2 session, plus recovery codes when they were just issued or consumed.
       allOf:

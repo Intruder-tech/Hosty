@@ -64,11 +64,16 @@ Organization sign-in (unit 2.2c), under `/org/v1/auth`:
 
 | Endpoint | Status | Notes |
 |----------|--------|-------|
-| `POST /org/v1/auth/login` | Validated (unit 2.2c) | Body `{"organization","email","password"}`: `organization` is the slug (unknown fields, trailing data → `400`). `200` returns `{"user":{"id"},"organization":{"id","slug"},"session":{"id","aal","expires_at"}}` and sets cookie `__Host-hosty_org_session` (`Secure; HttpOnly; SameSite=Strict; Path=/`, no `Domain`, `Max-Age` = absolute lifetime). Unknown organization, unknown account, wrong password and disabled account all return the same `401`. `429` with `Retry-After` when throttled; `503` with `Retry-After: 1` when the attempt cannot be checked or counted, and `503` when the organization's database is unavailable |
+| `POST /org/v1/auth/login` | Validated (units 2.2c, 2.2d) | Body `{"organization","email","password"}`: `organization` is the slug (unknown fields, trailing data → `400`). `200` returns `{"user":{"id","mfa_enrolled"},"organization":{"id","slug"},"session":{"id","aal","mfa_required","expires_at"}}`. The session is password-only (`aal` 1, at most 10 minutes) and only completes MFA: enroll when `mfa_enrolled` is false, otherwise verify. It sets cookie `__Host-hosty_org_session` (`Secure; HttpOnly; SameSite=Strict; Path=/`, no `Domain`, `Max-Age` = absolute lifetime). Unknown organization, unknown account, wrong password and disabled account all return the same `401`. `429` with `Retry-After` when throttled; `503` with `Retry-After: 1` when the attempt cannot be checked or counted, and `503` when the organization's database is unavailable |
 | `GET /org/v1/auth/session` | Validated (unit 2.2c) | Current organization session; slides the idle expiry. `401` (and cookie cleared) when missing, revoked, expired, or when the organization is no longer active |
 | `POST /org/v1/auth/logout` | Validated (unit 2.2c) | Revokes the current session; `204`, cookie cleared |
+| `POST /org/v1/auth/mfa/totp/enrollment` | Validated (unit 2.2d) | As the platform route: `200 {"secret","otpauth_uri"}` (the URI names the organization slug and email); `409` when an authenticator is confirmed |
+| `POST /org/v1/auth/mfa/totp/enrollment/confirm` | Validated (unit 2.2d) | Body `{"code"}`. Confirms the pending secret and replaces the session with a new `aal` 2 session (new cookie); `200` adds `"recovery_codes"` (10, shown once) |
+| `POST /org/v1/auth/mfa/totp/verify` | Validated (unit 2.2d) | Body `{"code"}`. Steps up to `aal` 2 (new cookie); each time step once; `403` when locked after 10 consecutive failures |
+| `POST /org/v1/auth/mfa/recovery-codes/verify` | Validated (unit 2.2d) | Body `{"code"}`. Consumes the code, unlocks TOTP, steps up to `aal` 2; `200` adds `"recovery_codes_remaining"` |
+| `POST /org/v1/auth/mfa/recovery-codes` | Validated (unit 2.2d) | Requires `aal` 2 and body `{"code"}` with a current TOTP code. `200 {"recovery_codes"}` |
 
-The same no-store, `415` and `403` cross-site rules as the platform auth routes apply. Rate limits use the `auth` rule (fail closed).
+The same no-store, `415` and `403` cross-site rules as the platform auth routes apply, and the same MFA error statuses (`401 invalid verification code` keeps the session, `429` after 5 failures within 15 minutes per account). Rate limits use the `auth` rule (fail closed).
 
 Platform auth routes (unit 1.3) also send `Cache-Control: no-store`, and every non-GET request must be `Content-Type: application/json` (`415` otherwise) and must not carry `Sec-Fetch-Site: cross-site` or `same-site` (`403`). JSON content types force a CORS preflight, which core-api never approves, so cross-origin scripts cannot call these routes; `SameSite=Strict` stops cross-site form posts.
 

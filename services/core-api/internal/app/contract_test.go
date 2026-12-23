@@ -3,6 +3,7 @@ package app
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -153,8 +154,10 @@ func TestRoutesMatchContract(t *testing.T) {
 func TestContractSecurityMatchesServer(t *testing.T) {
 	c := loadContract(t)
 	h := platformHandler(t)
+	n := 0
 	for path, item := range c.Paths {
 		for m, op := range item {
+			n++
 			name := routeKey(specMethods[m], path)
 			if op.OperationID == "" {
 				t.Errorf("%s has no operationId", name)
@@ -163,6 +166,9 @@ func TestContractSecurityMatchesServer(t *testing.T) {
 			req := httptest.NewRequest(specMethods[m], target, strings.NewReader("{}"))
 			req.Header.Set("Content-Type", "application/json")
 			req.Header.Set("Sec-Fetch-Site", "same-origin")
+			// One client address per operation: each checks one route, not
+			// the shared rate limit.
+			req.RemoteAddr = fmt.Sprintf("10.0.%d.%d:1234", n/250, n%250+1)
 			rec := httptest.NewRecorder()
 			h.ServeHTTP(rec, req)
 			got := rec.Code

@@ -2,7 +2,7 @@
 
 Single-page progress tracker. **Updated at the end of every logical unit and every phase** as a mandatory step of the development loop (see `CLAUDE.md` → "Progress tracking"). Detailed per-capability status: `docs/IMPLEMENTATION_STATUS.md`.
 
-Last updated: 2026-12-24 · Current phase: **Phase 2 (Administration)** · Next: **unit 2.2d (organization MFA)**
+Last updated: 2026-12-24 · Current phase: **Phase 2 (Administration)** · Next: **unit 2.3 (memberships, organization roles, org-realm authorization)**
 
 ## Phase overview
 
@@ -32,8 +32,8 @@ Phase 2 units (provisional, from `docs/ROADMAP.md`; refined as each starts):
 | 2.2a | Failure lockouts shared through Valkey | Complete (pushed) |
 | 2.2b | Tenant migration sweep | Complete (pushed) |
 | 2.2c | Organization accounts, sign-in and sessions | Complete (pushed) |
-| 2.2d | Organization MFA | Next |
-| 2.3 | Memberships, organization roles, org-realm authorization | Not started |
+| 2.2d | Organization MFA | Complete (pushed) |
+| 2.3 | Memberships, organization roles, org-realm authorization | Next |
 | 2.4 | Invitations and the first owner | Not started |
 | 2.5 | Tenant audit chain (done before 2.2c) | Complete (pushed) |
 | 2.6 | Permission assignment within platform policy | Not started |
@@ -282,3 +282,11 @@ Resolved: D-4 identity built in-house on vetted libraries (owner, 2026-12-22; AD
 - Sign-in uses the same rules as platform-admin sign-in: Argon2id with a shared hasher, failures that look alike, and shared lockouts that fail closed. Sign-ins, failures and sign-outs are recorded in the organization's own audit chain, and a sign-in that cannot be recorded fails.
 - Fixed in passing: a User-Agent with invalid UTF-8 made sign-in fail (both realms).
 - Verified: 10 new integration tests, a unit test and 2 config cases; full suite passes; mutation testing 20/22 killed (2 equivalent); govulncheck clean.
+
+### 2026-12-24 — Unit 2.2d Organization MFA
+
+- Unit 2.2c is green in CI (run 51418611598).
+- MFA is now mandatory for organization accounts. The password opens a 10-minute session that can only enroll or verify a second factor. TOTP and recovery codes follow the platform-admin rules and live in the organization's database (tenant migration 00004).
+- Factors are bound to their organization: they use their own subkeys of the MFA key, and the organization id is part of the sealed secret and the recovery-code hash.
+- The step-up spans two databases. The control-plane session change commits only after the tenant transaction (factor and audit record) has committed, so no full session exists without its record.
+- Verified: 8 new integration tests and a unit test; full suite passes; mutation testing 23/24 killed (1 equivalent); govulncheck clean.

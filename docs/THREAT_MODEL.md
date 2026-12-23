@@ -42,6 +42,7 @@ Status: **Initial** (Phase 0). Method: trust boundaries + STRIDE. Revisit at the
 | Denial of service | AI cost exhaustion, message floods | Multi-dimensional limits, budgets, circuit breakers |
 | Elevation of privilege | Org admin → platform; AI employee self-escalation | Separate realm; permissions immutable by AI; default deny |
 | Spoofing (platform admin) | Stolen admin password | Mandatory TOTP (unit 1.4a): password-only sessions reach only MFA routes; lockout after 10 failures; replay rejected. Passkeys (unit 1.4b) add a phishing-resistant option bound to the configured origins. Residual: trust on first use before enrollment (see `SECURITY.md`) |
+| Spoofing (organization account) | Stolen password; a session or factor of one organization used in another | Mandatory TOTP (unit 2.2d) with the platform-admin rules; password-only sessions reach only MFA routes. The organization comes from the session; sessions end when the organization is suspended; factors are sealed and hashed with the organization id (units 2.2c, 2.2d, tested) |
 
 ## Healthcare-specific risks
 

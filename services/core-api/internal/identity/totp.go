@@ -142,21 +142,33 @@ func normalizeRecoveryCode(code string) (string, bool) {
 type mfaKeys struct {
 	aead        cipher.AEAD
 	recoveryMAC []byte
+	aadPrefix   string // binds a sealed secret to its realm and subject
 }
+
+// mfaRealm names the subkeys and the authenticated-data prefix of one
+// realm, so a factor of one realm never verifies in another.
+type mfaRealm struct{ sealInfo, recoveryInfo, aadPrefix string }
+
+var (
+	platformMFARealm = mfaRealm{"hosty/identity/totp-secret/v1", "hosty/identity/recovery-code/v1", "platform_admin_totp:"}
+	orgMFARealm      = mfaRealm{"hosty/identity/org-totp-secret/v1", "hosty/identity/org-recovery-code/v1", "org_user_totp:"}
+)
 
 const sealVersion byte = 1
 
 var errSealed = errors.New("identity: sealed secret invalid")
 
-func newMFAKeys(master []byte) (*mfaKeys, error) {
+func newMFAKeys(master []byte) (*mfaKeys, error) { return newRealmKeys(master, platformMFARealm) }
+
+func newRealmKeys(master []byte, realm mfaRealm) (*mfaKeys, error) {
 	if len(master) != MFAKeyLen {
 		return nil, fmt.Errorf("identity: MFA key must be %d bytes", MFAKeyLen)
 	}
-	encKey, err := hkdf.Key(sha256.New, master, nil, "hosty/identity/totp-secret/v1", 32)
+	encKey, err := hkdf.Key(sha256.New, master, nil, realm.sealInfo, 32)
 	if err != nil {
 		return nil, err
 	}
-	macKey, err := hkdf.Key(sha256.New, master, nil, "hosty/identity/recovery-code/v1", 32)
+	macKey, err := hkdf.Key(sha256.New, master, nil, realm.recoveryInfo, 32)
 	if err != nil {
 		return nil, err
 	}
@@ -168,19 +180,20 @@ func newMFAKeys(master []byte) (*mfaKeys, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &mfaKeys{aead: aead, recoveryMAC: macKey}, nil
+	return &mfaKeys{aead: aead, recoveryMAC: macKey, aadPrefix: realm.aadPrefix}, nil
 }
 
-func totpAAD(adminID string) []byte { return []byte("platform_admin_totp:" + adminID) }
+func (k *mfaKeys) aad(subject string) []byte { return []byte(k.aadPrefix + subject) }
 
-// seal encrypts a TOTP secret bound to adminID.
+// seal encrypts a TOTP secret bound to its subject (the admin id, or the
+// organization and user ids).
 func (k *mfaKeys) seal(adminID string, secret []byte) ([]byte, error) {
 	nonce := make([]byte, k.aead.NonceSize())
 	if _, err := rand.Read(nonce); err != nil {
 		return nil, fmt.Errorf("identity: nonce: %w", err)
 	}
 	out := append([]byte{sealVersion}, nonce...)
-	return k.aead.Seal(out, nonce, secret, totpAAD(adminID)), nil
+	return k.aead.Seal(out, nonce, secret, k.aad(adminID)), nil
 }
 
 // open decrypts a sealed TOTP secret; any tampering or a different admin id
@@ -190,7 +203,7 @@ func (k *mfaKeys) open(adminID string, blob []byte) ([]byte, error) {
 	if len(blob) < 1+ns+k.aead.Overhead() || blob[0] != sealVersion {
 		return nil, errSealed
 	}
-	pt, err := k.aead.Open(nil, blob[1:1+ns], blob[1+ns:], totpAAD(adminID))
+	pt, err := k.aead.Open(nil, blob[1:1+ns], blob[1+ns:], k.aad(adminID))
 	if err != nil {
 		return nil, errSealed
 	}

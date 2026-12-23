@@ -83,6 +83,7 @@ Tenant set (`migrations/tenant/`):
 | 00001 | `tenant_identity` | One row: the organization id, derived from the database name. Triggers refuse UPDATE, DELETE and TRUNCATE for every role (`42501`). Runtime grant: SELECT. Connection routing (unit 1.9) checks it on every new connection |
 | 00002 | `audit_log`, `audit_head` | The organization's audit chain (unit 2.5): the same columns, triggers and lock function (`audit_lock_head()`) as the platform chain, actor types plus `org_user`. The head starts at the organization's genesis hash. Runtime grants: SELECT, INSERT on the log, SELECT on the head, EXECUTE on the lock function |
 | 00003 | `users` | Organization accounts (unit 2.2c). `id` (UUIDv7), `email` (unique, lowercase, 3–254 chars), `password_hash` (Argon2id PHC), `status` (`active`, `disabled`), `last_login_at`, timestamps. Runtime grants: SELECT, and UPDATE on `password_hash`, `last_login_at`, `updated_at` only |
+| 00004 | `user_totp`, `user_recovery_codes` | Organization MFA (unit 2.2d): the same columns, guard triggers (`user_totp_guard`, `user_recovery_codes_guard`) and runtime grants as the platform-admin factors (control-plane 00003), keyed by `user_id` → `users`. No DELETE for the runtime role |
 
 The bootstrap also revokes CONNECT on `postgres` and `template1` from `PUBLIC`, so tenant runtime roles reach only their own database (checked on the live stack).
 
