@@ -8,8 +8,11 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
+	"github.com/jackc/pgx/v5/pgconn"
 	"net/url"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -49,7 +52,20 @@ func Exec(t *testing.T, adminURL, sql string) {
 		t.Fatalf("testdb: connect admin: %v", err)
 	}
 	defer conn.Close(ctx)
-	if _, err := conn.Exec(ctx, sql); err != nil {
+	// Concurrent GRANTs on one shared object (test packages run in
+	// parallel and all grant CONNECT on the maintenance database) can fail
+	// with "tuple concurrently updated"; that statement is safe to retry.
+	for attempt := 0; ; attempt++ {
+		_, err = conn.Exec(ctx, sql)
+		var pgErr *pgconn.PgError
+		if err != nil && attempt < 10 && errors.As(err, &pgErr) && pgErr.Code == "XX000" &&
+			strings.Contains(pgErr.Message, "tuple concurrently updated") {
+			time.Sleep(time.Duration(attempt+1) * 20 * time.Millisecond)
+			continue
+		}
+		break
+	}
+	if err != nil {
 		t.Fatalf("testdb: exec %q: %v", sql, err)
 	}
 }

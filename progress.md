@@ -318,3 +318,4 @@ Resolved: D-4 identity built in-house on vetted libraries (owner, 2026-12-22; AD
 - Members can invite people within their own scope: owners and admins anywhere, branch admins in their branch, department managers in their department. They can only invite roles below their own; owners can invite any role.
 - Invitations can be listed per scope and revoked under the same rules. Refusals are recorded in the organization's audit chain.
 - Verified: table-driven policy test, 2 integration tests, full suite passes, mutation testing 13/13 killed, govulncheck clean.
+- Follow-up: CI run 51432514102 failed in test setup. Test packages running in parallel grant on the same database and can collide ("tuple concurrently updated"); the test helper now retries that error. Not a product defect.
