@@ -73,6 +73,16 @@ Organization sign-in (unit 2.2c), under `/org/v1/auth`:
 | `POST /org/v1/auth/mfa/recovery-codes/verify` | Validated (unit 2.2d) | Body `{"code"}`. Consumes the code, unlocks TOTP, steps up to `aal` 2; `200` adds `"recovery_codes_remaining"` |
 | `POST /org/v1/auth/mfa/recovery-codes` | Validated (unit 2.2d) | Requires `aal` 2 and body `{"code"}` with a current TOTP code. `200 {"recovery_codes"}` |
 
+Organization API (unit 2.3). Every route requires an `aal` 2 organization session (`401` without one or for a disabled account, `403 multi-factor authentication required` for a password-only session) and uses the `api` rate limit:
+
+| Endpoint | Status | Notes |
+|----------|--------|-------|
+| `GET /org/v1/authz/me` | Validated (unit 2.3) | `{"realm":"org","kind","roles","actions"}`: the caller's roles and the actions they hold unconditionally (scoped grants left out). UI hints only |
+| `GET /org/v1/authz/catalog` | Validated (unit 2.3) | Requires `org.authz_catalog.read` (owners, admins). Organization actions only |
+| `GET /org/v1/branches?after=&limit=` | Validated (unit 2.3) | `{"branches":[{"id","name","status","created_at"}],"next"}`. Each row is authorized with `org.branches.read`, so a page can hold fewer than `limit` (1–200, default 50) rows; continue with `after` = `next` while `next` is present. `400` for a bad `limit` or `after` |
+| `GET /org/v1/departments?after=&limit=` | Validated (unit 2.3) | As branches; rows add `branch_id`; `org.departments.read` |
+| `GET /org/v1/members?after=&limit=` | Validated (unit 2.3) | As branches; rows are `{"id","email","status","role","branch_id","department_id"}` (`role` null without a membership); `org.members.read` |
+
 The same no-store, `415` and `403` cross-site rules as the platform auth routes apply, and the same MFA error statuses (`401 invalid verification code` keeps the session, `429` after 5 failures within 15 minutes per account). Rate limits use the `auth` rule (fail closed).
 
 Platform auth routes (unit 1.3) also send `Cache-Control: no-store`, and every non-GET request must be `Content-Type: application/json` (`415` otherwise) and must not carry `Sec-Fetch-Site: cross-site` or `same-site` (`403`). JSON content types force a CORS preflight, which core-api never approves, so cross-origin scripts cannot call these routes; `SameSite=Strict` stops cross-site form posts.

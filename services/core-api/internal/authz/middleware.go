@@ -66,7 +66,8 @@ func DecisionFromContext(ctx context.Context) (Decision, bool) {
 }
 
 // Require admits a request only if the principal may perform action on the
-// resource loaded by res (nil for resource-less actions). Responses:
+// resource loaded by res (nil for resource-less actions, which apply to
+// the principal's own organization). Responses:
 // 401 unauthenticated, 404 missing resource, 403 denied, 503 when the
 // resource or the decision cannot be obtained (fails closed). A denied
 // client learns nothing about why; the reason is logged.
@@ -79,7 +80,9 @@ func (e *Enforcer) Require(action Action, res ResourceFunc) func(http.Handler) h
 				httpserver.WriteProblem(w, r, http.StatusUnauthorized, "authentication required")
 				return
 			}
-			var resource Resource
+			// A resource-less action applies to the principal's own
+			// organization (empty in the platform realm).
+			resource := Resource{OrgID: p.OrgID}
 			if res != nil {
 				var err error
 				resource, err = res(r)
@@ -133,9 +136,15 @@ type catalogResponse struct {
 // authn, the platform authentication middleware (identity RequireMFA):
 //
 //	GET /me       the caller's roles and unconditional permissions (UI hints)
-//	GET /catalog  the permission catalog (platform.authz_catalog.read)
+//	GET /catalog  the platform permission catalog (platform.authz_catalog.read)
 func (e *Enforcer) Routes(r chi.Router, authn func(http.Handler) http.Handler) {
-	r.Route("/platform/v1/authz", func(r chi.Router) {
+	e.RoutesAt(r, "/platform/v1/authz", RealmPlatform, PlatformCatalogRead, authn)
+}
+
+// RoutesAt mounts the same API for one realm under prefix: the catalog
+// lists that realm's actions and requires catalog.
+func (e *Enforcer) RoutesAt(r chi.Router, prefix string, realm Realm, catalog Action, authn func(http.Handler) http.Handler) {
+	r.Route(prefix, func(r chi.Router) {
 		r.Use(authn)
 		r.Get("/me", func(w http.ResponseWriter, r *http.Request) {
 			p, ok := e.principal(r)
@@ -153,8 +162,14 @@ func (e *Enforcer) Routes(r chi.Router, authn func(http.Handler) http.Handler) {
 			}
 			writeJSON(w, meResponse{Realm: p.Realm, Kind: p.Kind, Roles: roles, Actions: actions})
 		})
-		r.With(e.Require(PlatformCatalogRead, nil)).Get("/catalog", func(w http.ResponseWriter, _ *http.Request) {
-			writeJSON(w, catalogResponse{Actions: e.az.Catalog()})
+		r.With(e.Require(catalog, nil)).Get("/catalog", func(w http.ResponseWriter, _ *http.Request) {
+			actions := []ActionSpec{}
+			for _, a := range e.az.Catalog() {
+				if a.Name.Realm() == realm {
+					actions = append(actions, a)
+				}
+			}
+			writeJSON(w, catalogResponse{Actions: actions})
 		})
 	})
 }

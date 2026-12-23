@@ -36,6 +36,8 @@ tags:
     description: Organization lifecycle and tenant provisioning.
   - name: org-auth
     description: Organization account sign-in, sessions and multi-factor authentication.
+  - name: org
+    description: Organization structure, members and authorization.
 security:
   - adminSession: []
 paths:
@@ -885,6 +887,177 @@ paths:
         "415": { $ref: "#/components/responses/NotJSON" }
         "429": { $ref: "#/components/responses/TooManyRequests" }
         "503": { $ref: "#/components/responses/Unavailable" }
+  /org/v1/authz/me:
+    get:
+      tags: [org]
+      operationId: orgGetMyPermissions
+      summary: The caller's organization roles and unconditional actions
+      description: Requires an `aal` 2 organization session. For UI hints only; actions with scope conditions are left out.
+      security:
+        - orgSession: []
+      responses:
+        "200":
+          description: Roles and actions.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [realm, kind, roles, actions]
+                properties:
+                  realm: { type: string, enum: [platform, org] }
+                  kind: { type: string }
+                  roles:
+                    type: array
+                    items: { type: string }
+                  actions:
+                    type: array
+                    items: { type: string }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "429": { $ref: "#/components/responses/TooManyRequests" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+  /org/v1/authz/catalog:
+    get:
+      tags: [org]
+      operationId: orgGetPermissionCatalog
+      summary: The organization permission catalog
+      description: Requires an `aal` 2 organization session and `org.authz_catalog.read`. Lists organization actions only.
+      x-required-permission: org.authz_catalog.read
+      security:
+        - orgSession: []
+      responses:
+        "200":
+          description: Every organization action.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [actions]
+                properties:
+                  actions:
+                    type: array
+                    items:
+                      type: object
+                      required: [name, min_aal, description]
+                      properties:
+                        name: { type: string }
+                        min_aal: { type: integer, enum: [1, 2] }
+                        description: { type: string }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "429": { $ref: "#/components/responses/TooManyRequests" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+  /org/v1/branches:
+    get:
+      tags: [org]
+      operationId: orgListBranches
+      summary: Branches the caller may view
+      description: |
+        Requires an `aal` 2 organization session. Each row is authorized on its
+        own with `org.branches.read`, so the caller sees only rows within their role's
+        scope; a page can hold fewer than `limit` rows. Continue with `after`
+        while `next` is present.
+      security:
+        - orgSession: []
+      parameters:
+        - $ref: "#/components/parameters/Limit"
+        - name: after
+          in: query
+          description: The `next` value of the previous page.
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: A page.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [branches]
+                properties:
+                  branches:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/Branch"
+                  next: { type: string, format: uuid }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "429": { $ref: "#/components/responses/TooManyRequests" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+  /org/v1/departments:
+    get:
+      tags: [org]
+      operationId: orgListDepartments
+      summary: Departments the caller may view
+      description: |
+        Requires an `aal` 2 organization session. Each row is authorized on its
+        own with `org.departments.read`, so the caller sees only rows within their role's
+        scope; a page can hold fewer than `limit` rows. Continue with `after`
+        while `next` is present.
+      security:
+        - orgSession: []
+      parameters:
+        - $ref: "#/components/parameters/Limit"
+        - name: after
+          in: query
+          description: The `next` value of the previous page.
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: A page.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [departments]
+                properties:
+                  departments:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/Department"
+                  next: { type: string, format: uuid }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "429": { $ref: "#/components/responses/TooManyRequests" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+  /org/v1/members:
+    get:
+      tags: [org]
+      operationId: orgListMembers
+      summary: Members the caller may view
+      description: |
+        Requires an `aal` 2 organization session. Each row is authorized on its
+        own with `org.members.read`, so the caller sees only rows within their role's
+        scope; a page can hold fewer than `limit` rows. Continue with `after`
+        while `next` is present.
+      security:
+        - orgSession: []
+      parameters:
+        - $ref: "#/components/parameters/Limit"
+        - name: after
+          in: query
+          description: The `next` value of the previous page.
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: A page.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [members]
+                properties:
+                  members:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/Member"
+                  next: { type: string, format: uuid }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "429": { $ref: "#/components/responses/TooManyRequests" }
+        "503": { $ref: "#/components/responses/Unavailable" }
 
 components:
   securitySchemes:
@@ -1050,6 +1223,35 @@ components:
             aal: { type: integer, enum: [1, 2] }
             mfa_required: { type: boolean }
             expires_at: { type: string, format: date-time }
+    Branch:
+      type: object
+      required: [id, name, status, created_at]
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        status: { type: string, enum: [active, archived] }
+        created_at: { type: string, format: date-time }
+    Department:
+      type: object
+      required: [id, branch_id, name, status, created_at]
+      properties:
+        id: { type: string, format: uuid }
+        branch_id: { type: string, format: uuid }
+        name: { type: string }
+        status: { type: string, enum: [active, archived] }
+        created_at: { type: string, format: date-time }
+    Member:
+      type: object
+      required: [id, email, status, role, branch_id, department_id]
+      properties:
+        id: { type: string, format: uuid }
+        email: { type: string }
+        status: { type: string, enum: [active, disabled] }
+        role:
+          type: [string, "null"]
+          enum: [owner, admin, branch_admin, department_manager, employee, customer, null]
+        branch_id: { type: [string, "null"], format: uuid }
+        department_id: { type: [string, "null"], format: uuid }
     OrgStepUpResult:
       description: The new `aal` 2 organization session, plus recovery codes when they were just issued or consumed.
       allOf:

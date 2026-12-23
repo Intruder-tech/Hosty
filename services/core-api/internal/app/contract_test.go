@@ -186,7 +186,7 @@ func TestContractSecurityMatchesServer(t *testing.T) {
 }
 
 // TestContractPermissionsAreInTheCatalog checks that every documented
-// permission is a platform action of the permission catalog.
+// permission is a catalog action of its route's realm (/platform or /org).
 func TestContractPermissionsAreInTheCatalog(t *testing.T) {
 	c := loadContract(t)
 	az, err := authz.NewEvaluator(authz.DefaultPolicy())
@@ -208,8 +208,9 @@ func TestContractPermissionsAreInTheCatalog(t *testing.T) {
 			if !slices.Contains(catalog, op.Permission) {
 				t.Errorf("%s: permission %q is not in the catalog", name, op.Permission)
 			}
-			if !strings.HasPrefix(op.Permission, "platform.") {
-				t.Errorf("%s: permission %q is not a platform action", name, op.Permission)
+			realm := strings.SplitN(strings.TrimPrefix(path, "/"), "/", 2)[0]
+			if !strings.HasPrefix(op.Permission, realm+".") {
+				t.Errorf("%s: permission %q is not a %s action", name, op.Permission, realm)
 			}
 		}
 	}

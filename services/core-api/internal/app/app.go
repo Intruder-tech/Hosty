@@ -22,6 +22,7 @@ import (
 	"github.com/Intruder-tech/Hosty/services/core-api/internal/health"
 	"github.com/Intruder-tech/Hosty/services/core-api/internal/httpserver"
 	"github.com/Intruder-tech/Hosty/services/core-api/internal/identity"
+	"github.com/Intruder-tech/Hosty/services/core-api/internal/org"
 	"github.com/Intruder-tech/Hosty/services/core-api/internal/ratelimit"
 	"github.com/Intruder-tech/Hosty/services/core-api/internal/secrets"
 	"github.com/Intruder-tech/Hosty/services/core-api/internal/tenancy"
@@ -162,6 +163,8 @@ func newPlatform(ctx context.Context, cfg config.Config, creds credentials, pool
 	if err != nil {
 		return platform{}, err
 	}
+	orgSvc := org.New(tenants, az, logger)
+	orgAuthn := func(h http.Handler) http.Handler { return orgIDs.RequireSession(orgIDs.RequireMFA(h)) }
 	orgCreateLimit := limits.Middleware(orgCreateRule, ratelimit.ClientNetwork)
 	createOrg := enforcer.Require(authz.PlatformOrganizationsCreate, nil)
 	mount := func(r chi.Router) {
@@ -173,6 +176,7 @@ func newPlatform(ctx context.Context, cfg config.Config, creds credentials, pool
 				orgIDs.Routes(r)
 			})
 			enforcer.Routes(r, ids.RequireMFA)
+			orgSvc.Routes(r, orgAuthn)
 			audit.Routes(r, ids.RequireMFA, enforcer.Require(authz.PlatformAuditLogRead, nil), pool, logger)
 			tenancy.Routes(r, tenancy.Middleware{
 				Authn:  ids.RequireMFA,

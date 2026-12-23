@@ -2,7 +2,7 @@
 
 Single-page progress tracker. **Updated at the end of every logical unit and every phase** as a mandatory step of the development loop (see `CLAUDE.md` → "Progress tracking"). Detailed per-capability status: `docs/IMPLEMENTATION_STATUS.md`.
 
-Last updated: 2026-12-24 · Current phase: **Phase 2 (Administration)** · Next: **unit 2.3 (memberships, organization roles, org-realm authorization)**
+Last updated: 2026-12-24 · Current phase: **Phase 2 (Administration)** · Next: **unit 2.4 (invitations and the first owner)**
 
 ## Phase overview
 
@@ -33,8 +33,8 @@ Phase 2 units (provisional, from `docs/ROADMAP.md`; refined as each starts):
 | 2.2b | Tenant migration sweep | Complete (pushed) |
 | 2.2c | Organization accounts, sign-in and sessions | Complete (pushed) |
 | 2.2d | Organization MFA | Complete (pushed) |
-| 2.3 | Memberships, organization roles, org-realm authorization | Next |
-| 2.4 | Invitations and the first owner | Not started |
+| 2.3 | Memberships, organization roles, org-realm authorization | Complete (pushed) |
+| 2.4 | Invitations and the first owner | Next |
 | 2.5 | Tenant audit chain (done before 2.2c) | Complete (pushed) |
 | 2.6 | Permission assignment within platform policy | Not started |
 | 2.7 | Step-up for privileged actions | Not started |
@@ -290,3 +290,12 @@ Resolved: D-4 identity built in-house on vetted libraries (owner, 2026-12-22; AD
 - Factors are bound to their organization: they use their own subkeys of the MFA key, and the organization id is part of the sealed secret and the recovery-code hash.
 - The step-up spans two databases. The control-plane session change commits only after the tenant transaction (factor and audit record) has committed, so no full session exists without its record.
 - Verified: 8 new integration tests and a unit test; full suite passes; mutation testing 23/24 killed (1 equivalent); govulncheck clean.
+
+### 2026-12-24 — Unit 2.3 Organization roles and authorization
+
+- Unit 2.2d is green in CI (run 51423031455).
+- Each organization now has branches, departments and one membership per account (tenant migration 00005). The six roles (owner, admin, branch admin, department manager, employee, customer) and their scopes are part of the platform policy.
+- Organization routes build the principal from the session and the membership row only. Lists authorize every row, so each role sees only its scope. Denials go to the organization's own audit chain.
+- New read API: `/org/v1/authz/{me,catalog}`, `/org/v1/branches`, `/org/v1/departments`, `/org/v1/members`.
+- Deferred, with reasons in SECURITY.md: revoking sessions when an account is disabled, and the organization-admin MFA reset (both need account administration, units 2.6 and 2.7).
+- Verified: table-driven policy test, 4 integration tests; full suite passes; mutation testing 12/12 killed; govulncheck clean.

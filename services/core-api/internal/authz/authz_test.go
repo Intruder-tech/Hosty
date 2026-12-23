@@ -140,12 +140,12 @@ func TestPolicyValidation(t *testing.T) {
 func TestDefaultPolicy(t *testing.T) {
 	e := mustEvaluator(t, DefaultPolicy())
 	admin := Principal{Realm: RealmPlatform, Kind: "platform_admin", ID: "a", AAL: 2, Roles: []string{RolePlatformAdmin}}
-	if got := e.Allowed(admin); len(got) != len(e.Catalog()) {
+	if got := e.Allowed(admin); len(got) != platformActions(e) {
 		t.Fatalf("platform_admin should hold every platform action: %v", got)
 	}
 	for _, spec := range e.Catalog() {
-		if spec.Name.Realm() != RealmPlatform || spec.MinAAL != 2 {
-			t.Errorf("%s: platform actions require aal 2 (MFA)", spec.Name)
+		if spec.MinAAL != 2 {
+			t.Errorf("%s: every action requires aal 2 (MFA is mandatory in both realms)", spec.Name)
 		}
 	}
 	admin.AAL = 1
@@ -235,5 +235,117 @@ func TestAllowInvariants(t *testing.T) {
 	}
 	if allows == 0 {
 		t.Fatal("generator produced no allows; the check is vacuous")
+	}
+}
+
+func platformActions(e *Evaluator) int {
+	n := 0
+	for _, a := range e.Catalog() {
+		if a.Name.Realm() == RealmPlatform {
+			n++
+		}
+	}
+	return n
+}
+
+// TestOrgPolicy is the allow/deny table of the organization roles: every
+// role against every organization action, on resources inside and outside
+// the principal's scope.
+func TestOrgPolicy(t *testing.T) {
+	e := mustEvaluator(t, DefaultPolicy())
+	const org, branch, otherBranch, dept, otherDept, me, other = "o1", "b1", "b2", "d1", "d2", "u1", "u2"
+	principal := func(role string) Principal {
+		p := Principal{Realm: RealmOrg, Kind: "org_user", ID: me, OrgID: org, AAL: 2, Roles: []string{role}, Attrs: map[string]string{}}
+		switch role {
+		case RoleOrgBranchAdmin:
+			p.Attrs["branch_id"] = branch
+		case RoleOrgDepartmentManager, RoleOrgEmployee:
+			p.Attrs["branch_id"], p.Attrs["department_id"] = branch, dept
+		}
+		return p
+	}
+	resources := map[string]Resource{
+		"own branch":       {Type: "branch", ID: branch, OrgID: org},
+		"other branch":     {Type: "branch", ID: otherBranch, OrgID: org},
+		"own department":   {Type: "department", ID: dept, OrgID: org, Attrs: map[string]string{"branch_id": branch}},
+		"branch dept":      {Type: "department", ID: otherDept, OrgID: org, Attrs: map[string]string{"branch_id": branch}},
+		"other dept":       {Type: "department", ID: "d3", OrgID: org, Attrs: map[string]string{"branch_id": otherBranch}},
+		"self":             {Type: "member", ID: me, OrgID: org, Attrs: map[string]string{"branch_id": branch, "department_id": dept}},
+		"department peer":  {Type: "member", ID: other, OrgID: org, Attrs: map[string]string{"branch_id": branch, "department_id": dept}},
+		"branch peer":      {Type: "member", ID: other, OrgID: org, Attrs: map[string]string{"branch_id": branch, "department_id": otherDept}},
+		"unscoped member":  {Type: "member", ID: other, OrgID: org},
+		"other org member": {Type: "member", ID: other, OrgID: "o2", Attrs: map[string]string{"branch_id": branch, "department_id": dept}},
+		"catalog":          {OrgID: org},
+	}
+	type check struct {
+		action   Action
+		resource string
+	}
+	all := []check{
+		{OrgCatalogRead, "catalog"},
+		{OrgBranchesRead, "own branch"}, {OrgBranchesRead, "other branch"},
+		{OrgDepartmentsRead, "own department"}, {OrgDepartmentsRead, "branch dept"}, {OrgDepartmentsRead, "other dept"},
+		{OrgMembersRead, "self"}, {OrgMembersRead, "department peer"}, {OrgMembersRead, "branch peer"},
+		{OrgMembersRead, "unscoped member"}, {OrgMembersRead, "other org member"},
+	}
+	full := map[check]bool{}
+	for _, c := range all {
+		full[c] = c.resource != "other org member"
+	}
+	allowed := map[string]map[check]bool{
+		RoleOrgOwner: full,
+		RoleOrgAdmin: full,
+		RoleOrgBranchAdmin: {
+			{OrgBranchesRead, "own branch"}: true, {OrgDepartmentsRead, "own department"}: true, {OrgDepartmentsRead, "branch dept"}: true,
+			{OrgMembersRead, "self"}: true, {OrgMembersRead, "department peer"}: true, {OrgMembersRead, "branch peer"}: true,
+		},
+		RoleOrgDepartmentManager: {
+			{OrgBranchesRead, "own branch"}: true, {OrgDepartmentsRead, "own department"}: true,
+			{OrgMembersRead, "self"}: true, {OrgMembersRead, "department peer"}: true,
+		},
+		RoleOrgEmployee: {
+			{OrgBranchesRead, "own branch"}: true, {OrgDepartmentsRead, "own department"}: true, {OrgMembersRead, "self"}: true,
+		},
+		RoleOrgCustomer: {{OrgMembersRead, "self"}: true},
+	}
+	for role, want := range allowed {
+		p := principal(role)
+		for _, c := range all {
+			d := e.decide(p, c.action, resources[c.resource])
+			if d.Allow != want[c] {
+				t.Errorf("%s %s on %s: allow=%v (%s), want %v", role, c.action, c.resource, d.Allow, d.Reason, want[c])
+			}
+		}
+		// Platform actions and password-only sessions are always refused.
+		if d := e.decide(p, PlatformOrganizationsRead, Resource{}); d.Allow || d.Reason != RealmMismatch {
+			t.Errorf("%s reached a platform action: %+v", role, d)
+		}
+		p.AAL = 1
+		if d := e.decide(p, OrgMembersRead, resources["self"]); d.Allow || d.Reason != InsufficientAAL {
+			t.Errorf("%s at aal 1: %+v", role, d)
+		}
+	}
+	// A principal without a role, or a scoped role without its scope, gets
+	// nothing.
+	none := Principal{Realm: RealmOrg, ID: me, OrgID: org, AAL: 2}
+	unscoped := principal(RoleOrgEmployee)
+	unscoped.Attrs = nil
+	for _, p := range []Principal{none, unscoped} {
+		for _, c := range all {
+			if c.action == OrgMembersRead && c.resource == "self" && len(p.Roles) > 0 {
+				continue // self needs no scope
+			}
+			if d := e.decide(p, c.action, resources[c.resource]); d.Allow {
+				t.Errorf("roles %v attrs %v: %s on %s allowed", p.Roles, p.Attrs, c.action, c.resource)
+			}
+		}
+	}
+	for _, r := range []string{"owner", "admin", "branch_admin", "department_manager", "employee", "customer"} {
+		if OrgRole(r) != "org_"+r {
+			t.Errorf("OrgRole(%q) = %q", r, OrgRole(r))
+		}
+	}
+	if OrgRole("platform_admin") != "" || OrgRole("") != "" {
+		t.Error("OrgRole maps an unknown role")
 	}
 }

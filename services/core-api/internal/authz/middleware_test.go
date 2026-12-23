@@ -73,7 +73,8 @@ func TestRequire(t *testing.T) {
 	}
 	r := chi.NewRouter()
 	r.With(enf.Require("org.tasks.update", loadTask)).Post("/tasks/{id}", ok)
-	r.With(enf.Require("org.members.purge", nil)).Post("/purge", ok) // not in the catalog
+	r.With(enf.Require("org.members.purge", nil)).Post("/purge", ok)  // not in the catalog
+	r.With(enf.Require("org.members.read", nil)).Post("/members", ok) // resource-less: own organization
 	failing := NewEnforcer(failingAuthorizer{e}, principalFrom(known), logger)
 	r.With(failing.Require("org.tasks.update", loadTask)).Post("/failing/{id}", ok)
 
@@ -88,6 +89,8 @@ func TestRequire(t *testing.T) {
 		{"missing resource", "/tasks/t9", "admin", http.StatusNotFound},
 		{"resource lookup error fails closed", "/tasks/boom", "admin", http.StatusServiceUnavailable},
 		{"uncatalogued action denied", "/purge", "admin", http.StatusForbidden},
+		{"resource-less action in own organization", "/members", "admin", http.StatusNoContent},
+		{"resource-less action without a grant", "/members", "nobody", http.StatusForbidden},
 		{"authorizer error fails closed", "/failing/t1", "admin", http.StatusServiceUnavailable},
 	} {
 		reached = 0
@@ -129,7 +132,7 @@ func TestRoutes(t *testing.T) {
 	rec := serve(t, r, http.MethodGet, "/platform/v1/authz/me", "admin")
 	var me meResponse
 	if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &me) != nil ||
-		me.Realm != RealmPlatform || len(me.Actions) != len(e.Catalog()) || rec.Header().Get("Cache-Control") != "no-store" {
+		me.Realm != RealmPlatform || len(me.Actions) != platformActions(e) || rec.Header().Get("Cache-Control") != "no-store" {
 		t.Fatalf("me: %d %s", rec.Code, rec.Body.String())
 	}
 	rec = serve(t, r, http.MethodGet, "/platform/v1/authz/me", "bare")
@@ -137,7 +140,7 @@ func TestRoutes(t *testing.T) {
 		t.Fatalf("me without roles: %d %s", rec.Code, rec.Body.String())
 	}
 	if rec = serve(t, r, http.MethodGet, "/platform/v1/authz/catalog", "admin"); rec.Code != http.StatusOK ||
-		!strings.Contains(rec.Body.String(), `"name":"platform.organizations.create"`) {
+		!strings.Contains(rec.Body.String(), `"name":"platform.organizations.create"`) || strings.Contains(rec.Body.String(), `"org.`) {
 		t.Fatalf("catalog: %d %s", rec.Code, rec.Body.String())
 	}
 	if rec = serve(t, r, http.MethodGet, "/platform/v1/authz/catalog", "bare"); rec.Code != http.StatusForbidden {

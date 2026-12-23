@@ -71,7 +71,7 @@ docs/                     architecture, security, database, API, AI, workflows, 
 infrastructure/docker/    compose.yaml (local stack), postgres/init, openbao/init.sh
 scripts/                  check-docs.mjs (documentation integrity check)
 packages/contracts/       openapi/platform.yaml (platform API contract), redocly.yaml
-services/core-api/        Go modular monolith (cmd/core-api, internal/{app,audit,authz,config,database,health,httpserver,identity,migrate,ratelimit,secrets,tenancy,tenanttest,testdb}, migrations/{controlplane,tenant})
+services/core-api/        Go modular monolith (cmd/core-api, internal/{app,audit,authz,config,database,health,httpserver,identity,migrate,org,ratelimit,secrets,tenancy,tenanttest,testdb}, migrations/{controlplane,tenant})
 ```
 
 ## Commands
