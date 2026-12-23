@@ -50,7 +50,7 @@ Provisional units (drafted at the end of Phase 1, refined as each starts):
 | 2.2d | Organization MFA (TOTP, recovery codes). Done | 2.2c | Same guarantees as platform-admin MFA, per organization |
 | 2.3 | Memberships and organization roles (owner, admin, branch, department, employee, customer); org-realm principals and authorization. Done | 2.2 | Table-driven allow/deny per role; principal's organization comes from the session only |
 | 2.4a | First owner of a new organization and invitation acceptance (single-use, expiring). Done | 2.3 | Token reuse, expiry and cross-organization use refused; audited |
-| 2.4b | Invitations by organization members within their role, revocation and listing | 2.4a | Cannot invite above one's own role or outside one's scope; audited |
+| 2.4b | Invitations by organization members within their role, revocation and listing. Done | 2.4a | Cannot invite above one's own role or outside one's scope; audited |
 | 2.5 | Tenant audit chain (deferred from 1.8), anchored in the control plane. Done before 2.2c, so organization sign-in is audited in its own chain | 2.2b | Tampering detected; anchors verified |
 | 2.6 | Permission assignment within platform policy (custom roles bounded by the catalog) | 2.3 | Cannot grant beyond the catalog or above the assigner |
 | 2.7 | Step-up re-verification for privileged actions | 2.3 | Privileged actions refused without a fresh second factor |

@@ -19,10 +19,12 @@ import (
 	"fmt"
 	"log/slog"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/Intruder-tech/Hosty/services/core-api/internal/audit"
@@ -101,7 +103,83 @@ var (
 	ErrNotActive = errors.New("invitation: organization is not active")
 	// ErrInvalidEmail: the email cannot name an account.
 	ErrInvalidEmail = errors.New("invitation: invalid email")
+	// ErrInvalidRole: not an organization role.
+	ErrInvalidRole = errors.New("invitation: invalid role")
+	// ErrInvalidScope: the branch or department does not exist or does not
+	// fit the role.
+	ErrInvalidScope = errors.New("invitation: invalid branch or department for this role")
+	// ErrAccountExists: the email already has an account.
+	ErrAccountExists = errors.New("invitation: an account with this email already exists")
 )
+
+// Roles lists the organization roles an invitation can grant.
+var Roles = []string{"owner", "admin", "branch_admin", "department_manager", "employee", "customer"}
+
+// Request is an invitation to issue inside an organization: who, which
+// role, and the role's scope (empty when it has none).
+type Request struct {
+	Email        string `json:"email"`
+	Role         string `json:"role"`
+	BranchID     string `json:"branch_id"`
+	DepartmentID string `json:"department_id"`
+}
+
+// Normalize checks the request's form (not whether the branch or
+// department exists, which the database checks on insert).
+func (r *Request) Normalize() error {
+	r.Email = NormalizeEmail(r.Email)
+	if !ValidEmail(r.Email) {
+		return ErrInvalidEmail
+	}
+	if !slices.Contains(Roles, r.Role) {
+		return ErrInvalidRole
+	}
+	for _, id := range []string{r.BranchID, r.DepartmentID} {
+		if id != "" && !uuidPattern.MatchString(id) {
+			return ErrInvalidScope
+		}
+	}
+	return nil
+}
+
+// Insert issues req in tx (the organization's database, as the runtime
+// role), by issuer (an org_user id), lasting ttl. The caller authorizes it
+// and records it in the same transaction.
+func Insert(ctx context.Context, tx pgx.Tx, orgID string, req Request, issuer string, ttl time.Duration) (Issued, error) {
+	if err := req.Normalize(); err != nil {
+		return Issued{}, err
+	}
+	tok, hash, err := NewToken(orgID)
+	if err != nil {
+		return Issued{}, err
+	}
+	var exists bool
+	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM users WHERE email = $1)`, req.Email).Scan(&exists); err != nil {
+		return Issued{}, err
+	}
+	if exists {
+		return Issued{}, ErrAccountExists
+	}
+	inv := Issued{Email: req.Email, Role: req.Role, Token: tok}
+	// A savepoint keeps the caller's transaction usable after a refused row.
+	err = pgx.BeginFunc(ctx, tx, func(sp pgx.Tx) error {
+		return sp.QueryRow(ctx, `
+			INSERT INTO invitations (email, role, branch_id, department_id, token_hash, issued_by_type, issued_by, expires_at)
+			VALUES ($1, $2, NULLIF($3, '')::uuid, NULLIF($4, '')::uuid, $5, 'org_user', $6, now() + make_interval(secs => $7))
+			RETURNING id::text, branch_id::text, department_id::text, expires_at`,
+			req.Email, req.Role, req.BranchID, req.DepartmentID, hash, issuer, ttl.Seconds()).
+			Scan(&inv.ID, &inv.BranchID, &inv.DepartmentID, &inv.ExpiresAt)
+	})
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && (pgErr.Code == "23503" || pgErr.Code == "23514") {
+		return Issued{}, ErrInvalidScope // unknown branch or department, or a scope the role does not take
+	}
+	if err != nil {
+		return Issued{}, err
+	}
+	inv.ExpiresAt = inv.ExpiresAt.UTC()
+	return inv, nil
+}
 
 // DefaultTTL is how long an invitation can be accepted.
 const DefaultTTL = 72 * time.Hour
@@ -130,11 +208,13 @@ func New(cp *pgxpool.Pool, tenants Onboarder, ttl time.Duration, logger *slog.Lo
 
 // Issued is a new invitation. Token is shown once; never log it.
 type Issued struct {
-	ID        string    `json:"id"`
-	Email     string    `json:"email"`
-	Role      string    `json:"role"`
-	ExpiresAt time.Time `json:"expires_at"`
-	Token     string    `json:"-"`
+	ID           string    `json:"id"`
+	Email        string    `json:"email"`
+	Role         string    `json:"role"`
+	BranchID     *string   `json:"branch_id"`
+	DepartmentID *string   `json:"department_id"`
+	ExpiresAt    time.Time `json:"expires_at"`
+	Token        string    `json:"-"`
 }
 
 // ownerLock serializes owner invitations within an organization database.

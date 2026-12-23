@@ -111,6 +111,10 @@ func (s *Service) RequireSession(next http.Handler) http.Handler {
 // with SameSite=Strict this blocks cross-site form posts and, because JSON
 // content types trigger a CORS preflight that core-api never approves,
 // cross-origin scripts.
+// CSRFGuard applies the same cross-site rules as the auth routes to other
+// modules' unsafe routes: JSON content type and no cross-site fetch.
+func CSRFGuard(next http.Handler) http.Handler { return csrfGuard(next) }
+
 func csrfGuard(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet || r.Method == http.MethodHead {

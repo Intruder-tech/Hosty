@@ -23,6 +23,11 @@ const (
 	OrgBranchesRead    Action = "org.branches.read"
 	OrgDepartmentsRead Action = "org.departments.read"
 	OrgMembersRead     Action = "org.members.read"
+	// Invitations (unit 2.4b). The resource is the invitation, with the
+	// branch_id and department_id it grants; OrgRoleCeiling also applies.
+	OrgInvitationsCreate Action = "org.invitations.create"
+	OrgInvitationsRead   Action = "org.invitations.read"
+	OrgInvitationsRevoke Action = "org.invitations.revoke"
 )
 
 // RolePlatformAdmin is held by every platform administrator until finer
@@ -50,6 +55,24 @@ func OrgRole(membershipRole string) string {
 	return ""
 }
 
+// orgRank orders the organization roles for OrgRoleCeiling.
+var orgRank = map[string]int{
+	RoleOrgOwner: 5, RoleOrgAdmin: 4, RoleOrgBranchAdmin: 3, RoleOrgDepartmentManager: 2, RoleOrgEmployee: 1, RoleOrgCustomer: 0,
+}
+
+// OrgRoleCeiling reports whether a holder of policy role holder may grant
+// membership role granted (invite to it, or revoke such an invitation).
+// Owners may grant any role, including owner; every other role only roles
+// strictly below its own. Unknown roles grant nothing.
+func OrgRoleCeiling(holder, granted string) bool {
+	h, ok := orgRank[holder]
+	g, ok2 := orgRank[OrgRole(granted)]
+	if !ok || !ok2 {
+		return false
+	}
+	return holder == RoleOrgOwner || h > g
+}
+
 // Scope conditions. Resources carry their own ids and scope attributes
 // (branch_id, department_id) from storage; principals carry the scope of
 // their membership.
@@ -75,6 +98,9 @@ func DefaultPolicy() Policy {
 			{Name: OrgBranchesRead, MinAAL: 2, Description: "View branches"},
 			{Name: OrgDepartmentsRead, MinAAL: 2, Description: "View departments"},
 			{Name: OrgMembersRead, MinAAL: 2, Description: "View members and their roles"},
+			{Name: OrgInvitationsCreate, MinAAL: 2, Description: "Invite people to the organization"},
+			{Name: OrgInvitationsRead, MinAAL: 2, Description: "View invitations"},
+			{Name: OrgInvitationsRevoke, MinAAL: 2, Description: "Revoke pending invitations"},
 		},
 		Roles: []Role{
 			{Name: RolePlatformAdmin, Realm: RealmPlatform, Grants: []Grant{
@@ -87,19 +113,27 @@ func DefaultPolicy() Policy {
 			}},
 			{Name: RoleOrgOwner, Realm: RealmOrg, Grants: []Grant{
 				{Action: OrgCatalogRead}, {Action: OrgBranchesRead}, {Action: OrgDepartmentsRead}, {Action: OrgMembersRead},
+				{Action: OrgInvitationsCreate}, {Action: OrgInvitationsRead}, {Action: OrgInvitationsRevoke},
 			}},
 			{Name: RoleOrgAdmin, Realm: RealmOrg, Grants: []Grant{
 				{Action: OrgCatalogRead}, {Action: OrgBranchesRead}, {Action: OrgDepartmentsRead}, {Action: OrgMembersRead},
+				{Action: OrgInvitationsCreate}, {Action: OrgInvitationsRead}, {Action: OrgInvitationsRevoke},
 			}},
 			{Name: RoleOrgBranchAdmin, Realm: RealmOrg, Grants: []Grant{
 				{Action: OrgBranchesRead, When: isOwnBranch},
 				{Action: OrgDepartmentsRead, When: inOwnBranch},
 				{Action: OrgMembersRead, When: inOwnBranch},
+				{Action: OrgInvitationsCreate, When: inOwnBranch},
+				{Action: OrgInvitationsRead, When: inOwnBranch},
+				{Action: OrgInvitationsRevoke, When: inOwnBranch},
 			}},
 			{Name: RoleOrgDepartmentManager, Realm: RealmOrg, Grants: []Grant{
 				{Action: OrgBranchesRead, When: isOwnBranch},
 				{Action: OrgDepartmentsRead, When: isOwnDepartment},
 				{Action: OrgMembersRead, When: inOwnDepartment},
+				{Action: OrgInvitationsCreate, When: inOwnDepartment},
+				{Action: OrgInvitationsRead, When: inOwnDepartment},
+				{Action: OrgInvitationsRevoke, When: inOwnDepartment},
 			}},
 			{Name: RoleOrgEmployee, Realm: RealmOrg, Grants: []Grant{
 				{Action: OrgBranchesRead, When: isOwnBranch},

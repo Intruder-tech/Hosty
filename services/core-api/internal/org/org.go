@@ -27,6 +27,7 @@ import (
 	"github.com/Intruder-tech/Hosty/services/core-api/internal/authz"
 	"github.com/Intruder-tech/Hosty/services/core-api/internal/httpserver"
 	"github.com/Intruder-tech/Hosty/services/core-api/internal/identity"
+	"github.com/Intruder-tech/Hosty/services/core-api/internal/invitation"
 )
 
 // Tenants hands out connections to the principal's organization database;
@@ -37,16 +38,17 @@ type Tenants interface {
 
 // Service serves the organization routes.
 type Service struct {
-	tenants Tenants
-	az      authz.Lister
-	enf     *authz.Enforcer
-	logger  *slog.Logger
+	tenants       Tenants
+	az            authz.Lister
+	enf           *authz.Enforcer
+	invitationTTL time.Duration
+	logger        *slog.Logger
 }
 
 // New returns a Service. Denied requests are recorded in the
 // organization's own audit chain.
 func New(tenants Tenants, az authz.Lister, logger *slog.Logger) *Service {
-	s := &Service{tenants: tenants, az: az, logger: logger}
+	s := &Service{tenants: tenants, az: az, invitationTTL: invitation.DefaultTTL, logger: logger}
 	s.enf = authz.NewEnforcer(az, Principal, logger).RecordDenials(tenantDenials{s})
 	return s
 }
@@ -116,6 +118,9 @@ func (s *Service) LoadPrincipal(next http.Handler) http.Handler {
 //	GET /org/v1/branches        branches the caller may view
 //	GET /org/v1/departments     departments the caller may view
 //	GET /org/v1/members         members the caller may view
+//	GET /org/v1/invitations     invitations the caller may view
+//	POST /org/v1/invitations    invite someone within the caller's role and scope
+//	POST /org/v1/invitations/{id}/revoke
 func (s *Service) Routes(r chi.Router, authn func(http.Handler) http.Handler) {
 	chain := func(h http.Handler) http.Handler { return authn(s.LoadPrincipal(h)) }
 	s.enf.RoutesAt(r, "/org/v1/authz", authz.RealmOrg, authz.OrgCatalogRead, chain)
@@ -124,6 +129,9 @@ func (s *Service) Routes(r chi.Router, authn func(http.Handler) http.Handler) {
 		r.Get("/org/v1/branches", s.list(authz.OrgBranchesRead, "branches", listBranches))
 		r.Get("/org/v1/departments", s.list(authz.OrgDepartmentsRead, "departments", listDepartments))
 		r.Get("/org/v1/members", s.list(authz.OrgMembersRead, "members", listMembers))
+		r.Get("/org/v1/invitations", s.list(authz.OrgInvitationsRead, "invitations", listInvitations))
+		r.With(identity.CSRFGuard).Post("/org/v1/invitations", s.createInvitation)
+		r.With(identity.CSRFGuard).Post("/org/v1/invitations/{id}/revoke", s.revokeInvitation)
 	})
 }
 

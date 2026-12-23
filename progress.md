@@ -2,7 +2,7 @@
 
 Single-page progress tracker. **Updated at the end of every logical unit and every phase** as a mandatory step of the development loop (see `CLAUDE.md` → "Progress tracking"). Detailed per-capability status: `docs/IMPLEMENTATION_STATUS.md`.
 
-Last updated: 2026-12-24 · Current phase: **Phase 2 (Administration)** · Next: **unit 2.4b (invitations by organization members)**
+Last updated: 2026-12-24 · Current phase: **Phase 2 (Administration)** · Next: **unit 2.6 (permission assignment within platform policy)**
 
 ## Phase overview
 
@@ -35,9 +35,9 @@ Phase 2 units (provisional, from `docs/ROADMAP.md`; refined as each starts):
 | 2.2d | Organization MFA | Complete (pushed) |
 | 2.3 | Memberships, organization roles, org-realm authorization | Complete (pushed) |
 | 2.4a | First owner and invitation acceptance | Complete (pushed) |
-| 2.4b | Invitations by organization members, revocation, listing | Next |
+| 2.4b | Invitations by organization members, revocation, listing | Complete (pushed) |
 | 2.5 | Tenant audit chain (done before 2.2c) | Complete (pushed) |
-| 2.6 | Permission assignment within platform policy | Not started |
+| 2.6 | Permission assignment within platform policy | Next |
 | 2.7 | Step-up for privileged actions | Not started |
 | 2.8 | Organization suspension and reactivation | Not started |
 | 2.9 | Break-glass access | Not started |
@@ -311,3 +311,10 @@ Resolved: D-4 identity built in-house on vetted libraries (owner, 2026-12-22; AD
 - Found and fixed during testing: acceptance skipped the minimum password length.
 - Verified: 8 tests, full suite passes, mutation testing 13/14 killed (1 equivalent), govulncheck clean.
 - Follow-up: CI run 51429218789 found a deadlock. Concurrent owner invitations each held a control-plane transaction while the tenant router needed a control-plane connection, and CI's pool is small. Fixed by taking the tenant connection first. The test helper now uses a 4-connection control-plane pool, as on CI.
+
+### 2026-12-24 — Unit 2.4b Invitations by organization members
+
+- The 2.4a fix is green in CI (run 51431161267).
+- Members can invite people within their own scope: owners and admins anywhere, branch admins in their branch, department managers in their department. They can only invite roles below their own; owners can invite any role.
+- Invitations can be listed per scope and revoked under the same rules. Refusals are recorded in the organization's audit chain.
+- Verified: table-driven policy test, 2 integration tests, full suite passes, mutation testing 13/13 killed, govulncheck clean.

@@ -677,13 +677,7 @@ paths:
                 required: [invitation, token]
                 properties:
                   invitation:
-                    type: object
-                    required: [id, email, role, expires_at]
-                    properties:
-                      id: { type: string, format: uuid }
-                      email: { type: string }
-                      role: { type: string, enum: [owner] }
-                      expires_at: { type: string, format: date-time }
+                    $ref: "#/components/schemas/IssuedInvitation"
                   token: { type: string, description: Shown once. }
         "400": { $ref: "#/components/responses/BadRequest" }
         "401": { $ref: "#/components/responses/Unauthorized" }
@@ -1152,6 +1146,122 @@ paths:
         "429": { $ref: "#/components/responses/TooManyRequests" }
         "503": { $ref: "#/components/responses/Unavailable" }
 
+  /org/v1/invitations:
+    get:
+      tags: [org]
+      operationId: orgListInvitations
+      summary: Invitations the caller may view
+      description: |
+        Requires an `aal` 2 organization session. Each row is authorized with
+        `org.invitations.read` (owners and admins: all; branch admins: their
+        branch; department managers: their department), so a page can hold
+        fewer than `limit` rows. Continue with `after` while `next` is present.
+      security:
+        - orgSession: []
+      parameters:
+        - $ref: "#/components/parameters/Limit"
+        - name: after
+          in: query
+          description: The `next` value of the previous page.
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: A page.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [invitations]
+                properties:
+                  invitations:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/Invitation"
+                  next: { type: string, format: uuid }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "429": { $ref: "#/components/responses/TooManyRequests" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+    post:
+      tags: [org]
+      operationId: orgCreateInvitation
+      summary: Invite someone to the organization
+      description: |
+        Requires an `aal` 2 organization session and `org.invitations.create`
+        for the invitation's scope (owners and admins: any; branch admins:
+        their branch; department managers: their department). The role must
+        be below the caller's own (owners may invite any role, including
+        owner). A refusal is `403` and is recorded in the organization's
+        audit chain. The invitation is single-use and lasts 72 hours; the
+        token is returned once.
+      x-required-permission: org.invitations.create
+      security:
+        - orgSession: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [email, role]
+              properties:
+                email: { type: string }
+                role: { type: string, enum: [owner, admin, branch_admin, department_manager, employee, customer] }
+                branch_id: { type: string, format: uuid }
+                department_id: { type: string, format: uuid }
+      responses:
+        "201":
+          description: Invitation issued.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [invitation, token]
+                properties:
+                  invitation:
+                    $ref: "#/components/schemas/IssuedInvitation"
+                  token: { type: string, description: Shown once. }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "415": { $ref: "#/components/responses/NotJSON" }
+        "429": { $ref: "#/components/responses/TooManyRequests" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+  /org/v1/invitations/{id}/revoke:
+    post:
+      tags: [org]
+      operationId: orgRevokeInvitation
+      summary: Revoke a pending invitation
+      description: |
+        Requires an `aal` 2 organization session, `org.invitations.revoke` for
+        the invitation's scope, and a role above the invitation's (owners:
+        any). `409` when the invitation is accepted, revoked or expired.
+        Send `Content-Type: application/json` (no body needed).
+      x-required-permission: org.invitations.revoke
+      security:
+        - orgSession: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Revoked.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Invitation"
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "415": { $ref: "#/components/responses/NotJSON" }
+        "429": { $ref: "#/components/responses/TooManyRequests" }
+        "503": { $ref: "#/components/responses/Unavailable" }
 components:
   securitySchemes:
     adminSession:
@@ -1345,6 +1455,29 @@ components:
           enum: [owner, admin, branch_admin, department_manager, employee, customer, null]
         branch_id: { type: [string, "null"], format: uuid }
         department_id: { type: [string, "null"], format: uuid }
+    IssuedInvitation:
+      type: object
+      required: [id, email, role, branch_id, department_id, expires_at]
+      properties:
+        id: { type: string, format: uuid }
+        email: { type: string }
+        role: { type: string, enum: [owner, admin, branch_admin, department_manager, employee, customer] }
+        branch_id: { type: [string, "null"], format: uuid }
+        department_id: { type: [string, "null"], format: uuid }
+        expires_at: { type: string, format: date-time }
+    Invitation:
+      type: object
+      required: [id, email, role, branch_id, department_id, status, issued_by_type, created_at, expires_at]
+      properties:
+        id: { type: string, format: uuid }
+        email: { type: string }
+        role: { type: string, enum: [owner, admin, branch_admin, department_manager, employee, customer] }
+        branch_id: { type: [string, "null"], format: uuid }
+        department_id: { type: [string, "null"], format: uuid }
+        status: { type: string, enum: [pending, accepted, revoked, expired] }
+        issued_by_type: { type: string, enum: [platform_admin, org_user] }
+        created_at: { type: string, format: date-time }
+        expires_at: { type: string, format: date-time }
     OrgStepUpResult:
       description: The new `aal` 2 organization session, plus recovery codes when they were just issued or consumed.
       allOf:

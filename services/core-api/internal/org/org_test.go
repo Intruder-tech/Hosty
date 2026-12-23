@@ -396,3 +396,208 @@ func TestMembershipConstraints(t *testing.T) {
 		}
 	}
 }
+
+func (e *env) post(path, cookie string, body any) (int, map[string]json.RawMessage) {
+	e.t.Helper()
+	b, _ := json.Marshal(body)
+	req, _ := http.NewRequest(http.MethodPost, e.srv.URL+path, strings.NewReader(string(b)))
+	req.Header.Set("Content-Type", "application/json")
+	if cookie != "" {
+		req.Header.Set("Cookie", cookie)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var out map[string]json.RawMessage
+	_ = json.NewDecoder(resp.Body).Decode(&out)
+	return resp.StatusCode, out
+}
+
+type invite struct {
+	Email        string `json:"email"`
+	Role         string `json:"role"`
+	BranchID     string `json:"branch_id,omitempty"`
+	DepartmentID string `json:"department_id,omitempty"`
+}
+
+// TestInvitationsByRole: who may invite whom, where; validation; and the
+// refusals recorded in the organization's chain.
+func TestInvitationsByRole(t *testing.T) {
+	e := newEnv(t)
+	s := e.build("acme")
+	cookies := map[string]string{}
+	for _, name := range []string{"owner", "admin", "branchadmin", "manager", "employee", "customer", "nomember"} {
+		cookies[name], _ = e.session(s, name)
+	}
+	n := 0
+	email := func() string { n++; return fmt.Sprintf("new%d@example.com", n) }
+	for _, c := range []struct {
+		by   string
+		inv  invite
+		want int
+	}{
+		{"owner", invite{Role: "owner"}, 201},
+		{"owner", invite{Role: "admin"}, 201},
+		{"admin", invite{Role: "admin"}, 403}, // ceiling
+		{"admin", invite{Role: "owner"}, 403},
+		{"admin", invite{Role: "branch_admin", BranchID: s.b2}, 201},
+		{"admin", invite{Role: "customer"}, 201},
+		{"branchadmin", invite{Role: "department_manager", BranchID: s.b1, DepartmentID: s.d1}, 201},
+		{"branchadmin", invite{Role: "employee", BranchID: s.b1, DepartmentID: s.d2}, 201},
+		{"branchadmin", invite{Role: "employee", BranchID: s.b1}, 201},
+		{"branchadmin", invite{Role: "employee", BranchID: s.b2, DepartmentID: s.d3}, 403}, // other branch
+		{"branchadmin", invite{Role: "branch_admin", BranchID: s.b1}, 403},                 // ceiling
+		{"branchadmin", invite{Role: "customer"}, 403},                                     // outside any branch
+		{"manager", invite{Role: "employee", BranchID: s.b1, DepartmentID: s.d1}, 201},
+		{"manager", invite{Role: "employee", BranchID: s.b1, DepartmentID: s.d2}, 403},
+		{"manager", invite{Role: "employee", BranchID: s.b1}, 403},
+		{"manager", invite{Role: "department_manager", BranchID: s.b1, DepartmentID: s.d1}, 403},
+		{"employee", invite{Role: "customer"}, 403},
+		{"employee", invite{Role: "employee", BranchID: s.b1, DepartmentID: s.d1}, 403},
+		{"customer", invite{Role: "customer"}, 403},
+		{"nomember", invite{Role: "customer"}, 403},
+		// Validation (by the owner, who may invite anywhere).
+		{"owner", invite{Role: "superuser"}, 400},
+		{"owner", invite{Role: "employee", BranchID: s.b1, DepartmentID: s.d3}, 400}, // department of another branch
+		{"owner", invite{Role: "branch_admin", BranchID: s.b1, DepartmentID: s.d1}, 400},
+		{"owner", invite{Role: "department_manager", BranchID: s.b1}, 400},
+		{"owner", invite{Role: "branch_admin", BranchID: "0190a000-0000-7000-8000-00000000dead"}, 400},
+		{"owner", invite{Role: "employee", BranchID: "nope"}, 400},
+		{"owner", invite{Email: "not an email", Role: "employee"}, 400},
+		{"owner", invite{Email: "employee@example.com", Role: "employee"}, 409},
+	} {
+		inv := c.inv
+		if inv.Email == "" {
+			inv.Email = email()
+		}
+		code, body := e.post("/org/v1/invitations", cookies[c.by], inv)
+		if code != c.want {
+			t.Errorf("%s invites %+v: %d %v, want %d", c.by, inv, code, body, c.want)
+			continue
+		}
+		if code == 201 {
+			var tok string
+			_ = json.Unmarshal(body["token"], &tok)
+			if !strings.HasPrefix(tok, "hinv_") || !strings.Contains(string(body["invitation"]), `"role":"`+inv.Role+`"`) {
+				t.Errorf("%s invites %+v: %v", c.by, inv, body)
+			}
+		}
+	}
+	// The refusals are in acme's chain, the ceiling ones with their reason.
+	var ceiling, denied int
+	if err := e.te.Superuser(t, s.org.ID).QueryRow(tenanttest.Ctx(t), `
+		SELECT count(*) FILTER (WHERE details::jsonb->>'reason' = 'role_ceiling'), count(*)
+		  FROM audit_log WHERE action = 'authz.access.denied' AND details::jsonb->>'action' = 'org.invitations.create'`).Scan(&ceiling, &denied); err != nil {
+		t.Fatal(err)
+	}
+	if ceiling != 4 || denied != 12 {
+		t.Fatalf("recorded %d ceiling and %d total denials, want 4 and 12", ceiling, denied)
+	}
+	// Cross-site and non-JSON requests are refused before anything else.
+	req, _ := http.NewRequest(http.MethodPost, e.srv.URL+"/org/v1/invitations", strings.NewReader(`{}`))
+	req.Header.Set("Cookie", cookies["owner"])
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusUnsupportedMediaType {
+		t.Fatalf("non-JSON invitation: %d", resp.StatusCode)
+	}
+}
+
+func TestInvitationListRevokeAccept(t *testing.T) {
+	e := newEnv(t)
+	s := e.build("acme")
+	owner, _ := e.session(s, "owner")
+	admin, _ := e.session(s, "admin")
+	branchadmin, _ := e.session(s, "branchadmin")
+	manager, _ := e.session(s, "manager")
+	employee, _ := e.session(s, "employee")
+	issue := func(cookie string, inv invite) (id, tok string) {
+		t.Helper()
+		code, body := e.post("/org/v1/invitations", cookie, inv)
+		if code != 201 {
+			t.Fatalf("issue %+v: %d %v", inv, code, body)
+		}
+		var v struct {
+			ID string `json:"id"`
+		}
+		_ = json.Unmarshal(body["invitation"], &v)
+		_ = json.Unmarshal(body["token"], &tok)
+		return v.ID, tok
+	}
+	ownerInv, _ := issue(owner, invite{Email: "a@example.com", Role: "admin"})
+	branchInv, _ := issue(branchadmin, invite{Email: "b@example.com", Role: "employee", BranchID: s.b1, DepartmentID: s.d2})
+	deptInv, deptTok := issue(manager, invite{Email: "c@example.com", Role: "employee", BranchID: s.b1, DepartmentID: s.d1})
+	southInv, _ := issue(admin, invite{Email: "d@example.com", Role: "employee", BranchID: s.b2, DepartmentID: s.d3})
+
+	for who, want := range map[string][]string{
+		owner:       sorted(ownerInv, branchInv, deptInv, southInv),
+		branchadmin: sorted(branchInv, deptInv),
+		manager:     sorted(deptInv),
+		employee:    sorted(),
+	} {
+		code, body := e.get("/org/v1/invitations", who)
+		if got := rowIDs(t, body, "invitations"); code != 200 || !slices.Equal(got, want) {
+			t.Errorf("list: %d %v, want %v", code, got, want)
+		}
+	}
+
+	revoke := func(cookie, id string) int {
+		code, _ := e.post("/org/v1/invitations/"+id+"/revoke", cookie, nil)
+		return code
+	}
+	if code := revoke(branchadmin, ownerInv); code != 403 {
+		t.Errorf("branch admin revokes an unscoped invitation: %d", code)
+	}
+	if code := revoke(admin, ownerInv); code != 403 {
+		t.Errorf("admin revokes an admin invitation (ceiling): %d", code)
+	}
+	if code := revoke(manager, branchInv); code != 403 {
+		t.Errorf("manager revokes another department's invitation: %d", code)
+	}
+	if code := revoke(employee, deptInv); code != 403 {
+		t.Errorf("employee revokes: %d", code)
+	}
+	if code := revoke(owner, ownerInv); code != 200 {
+		t.Errorf("owner revokes: %d", code)
+	}
+	if code := revoke(owner, ownerInv); code != 409 {
+		t.Errorf("second revoke: %d", code)
+	}
+	if code := revoke(owner, "0190a000-0000-7000-8000-00000000dead"); code != 404 {
+		t.Errorf("unknown invitation: %d", code)
+	}
+	if code := revoke(owner, "nope"); code != 404 {
+		t.Errorf("malformed id: %d", code)
+	}
+	_, body := e.get("/org/v1/invitations", owner)
+	if !strings.Contains(string(body["invitations"]), `"status":"revoked"`) {
+		t.Errorf("revoked status not listed: %s", body["invitations"])
+	}
+
+	// The manager's invitation is accepted: the account gets exactly the
+	// invited role and scope, and the invitation can no longer be revoked.
+	_, ses, err := e.ids.AcceptInvitation(tenanttest.Ctx(t), deptTok, password, testIP, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var role, branch, dept string
+	if err := e.te.Superuser(t, s.org.ID).QueryRow(tenanttest.Ctx(t),
+		`SELECT role, branch_id::text, department_id::text FROM memberships WHERE user_id = $1`, ses.UserID).Scan(&role, &branch, &dept); err != nil {
+		t.Fatal(err)
+	}
+	if role != "employee" || branch != s.b1 || dept != s.d1 {
+		t.Fatalf("membership %s %s %s", role, branch, dept)
+	}
+	if code := revoke(manager, deptInv); code != 409 {
+		t.Errorf("revoke an accepted invitation: %d", code)
+	}
+	acts := e.te.TenantActions(t, s.org.ID)
+	if !slices.Contains(acts, "identity.invitation.revoked") || !slices.Contains(acts, "identity.invitation.accepted") {
+		t.Fatalf("chain: %v", acts)
+	}
+}

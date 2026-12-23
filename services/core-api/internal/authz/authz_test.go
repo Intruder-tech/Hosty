@@ -3,6 +3,7 @@ package authz
 import (
 	"context"
 	"math/rand/v2"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -347,5 +348,61 @@ func TestOrgPolicy(t *testing.T) {
 	}
 	if OrgRole("platform_admin") != "" || OrgRole("") != "" {
 		t.Error("OrgRole maps an unknown role")
+	}
+}
+
+// TestOrgInvitationPolicy: who may create, view and revoke invitations
+// for which scope, and the role ceiling.
+func TestOrgInvitationPolicy(t *testing.T) {
+	e := mustEvaluator(t, DefaultPolicy())
+	const org = "o1"
+	scopes := map[string]map[string]string{
+		RoleOrgBranchAdmin:       {"branch_id": "b1"},
+		RoleOrgDepartmentManager: {"branch_id": "b1", "department_id": "d1"},
+		RoleOrgEmployee:          {"branch_id": "b1", "department_id": "d1"},
+	}
+	invs := map[string]Resource{
+		"own department":    {Type: "invitation", ID: "i1", OrgID: org, Attrs: map[string]string{"branch_id": "b1", "department_id": "d1"}},
+		"branch department": {Type: "invitation", ID: "i2", OrgID: org, Attrs: map[string]string{"branch_id": "b1", "department_id": "d2"}},
+		"branch only":       {Type: "invitation", ID: "i3", OrgID: org, Attrs: map[string]string{"branch_id": "b1"}},
+		"other branch":      {Type: "invitation", ID: "i4", OrgID: org, Attrs: map[string]string{"branch_id": "b2", "department_id": "d3"}},
+		"unscoped":          {Type: "invitation", ID: "i5", OrgID: org},
+		"other org":         {Type: "invitation", ID: "i6", OrgID: "o2", Attrs: map[string]string{"branch_id": "b1", "department_id": "d1"}},
+	}
+	all := []string{"own department", "branch department", "branch only", "other branch", "unscoped"}
+	want := map[string][]string{
+		RoleOrgOwner:             all,
+		RoleOrgAdmin:             all,
+		RoleOrgBranchAdmin:       {"own department", "branch department", "branch only"},
+		RoleOrgDepartmentManager: {"own department"},
+		RoleOrgEmployee:          nil,
+		RoleOrgCustomer:          nil,
+	}
+	for role, allowed := range want {
+		p := Principal{Realm: RealmOrg, ID: "u1", OrgID: org, AAL: 2, Roles: []string{role}, Attrs: scopes[role]}
+		for _, a := range []Action{OrgInvitationsCreate, OrgInvitationsRead, OrgInvitationsRevoke} {
+			for name, res := range invs {
+				w := slices.Contains(allowed, name)
+				if d := e.decide(p, a, res); d.Allow != w {
+					t.Errorf("%s %s on %s: allow=%v (%s), want %v", role, a, name, d.Allow, d.Reason, w)
+				}
+			}
+		}
+	}
+	ceiling := map[string][]string{
+		RoleOrgOwner:             {"owner", "admin", "branch_admin", "department_manager", "employee", "customer"},
+		RoleOrgAdmin:             {"branch_admin", "department_manager", "employee", "customer"},
+		RoleOrgBranchAdmin:       {"department_manager", "employee", "customer"},
+		RoleOrgDepartmentManager: {"employee", "customer"},
+		RoleOrgEmployee:          {"customer"},
+		RoleOrgCustomer:          nil,
+		RolePlatformAdmin:        nil,
+	}
+	for holder, grantable := range ceiling {
+		for _, r := range []string{"owner", "admin", "branch_admin", "department_manager", "employee", "customer", "superuser", ""} {
+			if got := OrgRoleCeiling(holder, r); got != slices.Contains(grantable, r) {
+				t.Errorf("OrgRoleCeiling(%s, %q) = %v", holder, r, got)
+			}
+		}
 	}
 }
