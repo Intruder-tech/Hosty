@@ -1,0 +1,3 @@
+# Redocly CLI lint configuration for the API contracts (run in CI).
+extends:
+  - recommended-strict

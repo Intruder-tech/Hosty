@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/Intruder-tech/Hosty/services/core-api/internal/audit"
 	"github.com/Intruder-tech/Hosty/services/core-api/internal/authz"
@@ -57,6 +58,47 @@ func Run(ctx context.Context, cfg config.Config, logger *slog.Logger) error {
 	}
 	defer pool.Close()
 
+	plat, err := newPlatform(ctx, cfg, creds, pool, logger)
+	if err != nil {
+		return err
+	}
+	defer plat.close()
+	go plat.recorder.LogAnchors(ctx, pool, auditAnchorInterval)
+	if plat.prov != nil {
+		go plat.prov.Run(ctx, provisionInterval)
+		// Organization-realm routes (Phase 2) take their database
+		// connections from the router; it is started here so its
+		// configuration is checked at startup.
+		router, err := tenancy.NewRouter(plat.orgs, tenancy.RouterOptions{
+			Cluster: tenancy.Cluster{Name: tenantCluster, URL: cfg.TenantClusterURL},
+			Secrets: creds.store,
+		}, logger)
+		if err != nil {
+			return err
+		}
+		go router.Run(ctx, routerSweepInterval)
+	}
+
+	ln, err := net.Listen("tcp", cfg.HTTPAddr)
+	if err != nil {
+		return fmt.Errorf("listen %s: %w", cfg.HTTPAddr, err)
+	}
+	return Serve(ctx, ln, cfg, logger, plat.mount, database.Checker("control_plane_db", pool))
+}
+
+// platform holds the platform-realm services and the routes they serve
+// (packages/contracts/openapi/platform.yaml documents every one of them).
+type platform struct {
+	mount    func(chi.Router)
+	recorder *audit.Recorder
+	orgs     *tenancy.Store
+	prov     *tenancy.Provisioner // nil without a tenant cluster
+	close    func()
+}
+
+// newPlatform builds the platform-realm services on pool. It does not query
+// the database.
+func newPlatform(ctx context.Context, cfg config.Config, creds credentials, pool *pgxpool.Pool, logger *slog.Logger) (platform, error) {
 	ids, err := identity.NewService(ctx, pool, identity.Options{
 		IdleTimeout: cfg.AdminSessionIdleTimeout,
 		MaxAge:      cfg.AdminSessionMaxAge,
@@ -66,25 +108,23 @@ func Run(ctx context.Context, cfg config.Config, logger *slog.Logger) error {
 		WebAuthnOrigins: cfg.WebAuthnOrigins,
 	}, logger)
 	if err != nil {
-		return err
+		return platform{}, err
 	}
-
 	az, err := authz.NewEvaluator(authz.DefaultPolicy())
 	if err != nil {
-		return err
+		return platform{}, err
 	}
 	recorder := audit.NewRecorder(pool, logger)
 	enforcer := authz.NewEnforcer(az, identity.PlatformPrincipal, logger).RecordDenials(recorder)
 	orgs := tenancy.NewStore(pool, tenantCluster)
 	prov, err := newProvisioner(ctx, cfg, creds, orgs, logger)
 	if err != nil {
-		return err
+		return platform{}, err
 	}
 	limits, closeLimits, err := newLimiter(ctx, cfg, creds, logger)
 	if err != nil {
-		return err
+		return platform{}, err
 	}
-	defer closeLimits()
 	orgCreateLimit := limits.Middleware(orgCreateRule, ratelimit.ClientNetwork)
 	createOrg := enforcer.Require(authz.PlatformOrganizationsCreate, nil)
 	mount := func(r chi.Router) {
@@ -103,27 +143,7 @@ func Run(ctx context.Context, cfg config.Config, logger *slog.Logger) error {
 			}, orgs, prov, platformActor, logger)
 		})
 	}
-	go recorder.LogAnchors(ctx, pool, auditAnchorInterval)
-	if prov != nil {
-		go prov.Run(ctx, provisionInterval)
-		// Organization-realm routes (Phase 2) take their database
-		// connections from the router; it is started here so its
-		// configuration is checked at startup.
-		router, err := tenancy.NewRouter(orgs, tenancy.RouterOptions{
-			Cluster: tenancy.Cluster{Name: tenantCluster, URL: cfg.TenantClusterURL},
-			Secrets: creds.store,
-		}, logger)
-		if err != nil {
-			return err
-		}
-		go router.Run(ctx, routerSweepInterval)
-	}
-
-	ln, err := net.Listen("tcp", cfg.HTTPAddr)
-	if err != nil {
-		return fmt.Errorf("listen %s: %w", cfg.HTTPAddr, err)
-	}
-	return Serve(ctx, ln, cfg, logger, mount, database.Checker("control_plane_db", pool))
+	return platform{mount: mount, recorder: recorder, orgs: orgs, prov: prov, close: closeLimits}, nil
 }
 
 // Serve serves on ln until ctx is cancelled, then marks readiness as draining

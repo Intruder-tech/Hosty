@@ -1,0 +1,863 @@
+openapi: 3.1.1
+info:
+  title: Hosty platform API
+  version: 0.1.0
+  summary: Platform-administration API of core-api (platform realm only).
+  description: |
+    Served by `services/core-api`. Every route mounted by core-api appears here
+    and nothing else does; `internal/app` tests compare this document with the
+    router and fail on drift.
+
+    Conventions (docs/API.md):
+    - Errors are RFC 9457 `application/problem+json` with a `request_id`.
+    - Browser sessions use the `__Host-hosty_admin_session` cookie. State-changing
+      requests to `/platform/v1/auth/*` must be same-origin (`Sec-Fetch-Site`
+      `same-origin`, `none` or absent) and `application/json`.
+    - Rate limits per client network: `429` with `Retry-After` when over a
+      limit; `503` with `Retry-After: 1` when a fail-closed limit
+      (authentication, organization creation) cannot be checked.
+  license:
+    name: Proprietary
+    identifier: LicenseRef-Proprietary
+servers:
+  - url: http://127.0.0.1:8080
+    description: Local Compose stack
+tags:
+  - name: health
+    description: Liveness and readiness probes.
+  - name: auth
+    description: Platform-admin sign-in, sessions and multi-factor authentication.
+  - name: authz
+    description: Authorization introspection.
+  - name: audit
+    description: Tamper-evident platform audit log.
+  - name: organizations
+    description: Organization lifecycle and tenant provisioning.
+security:
+  - adminSession: []
+paths:
+  /healthz:
+    get:
+      tags: [health]
+      operationId: getLiveness
+      summary: Liveness probe
+      description: No dependency checks.
+      security: []
+      responses:
+        "200":
+          description: Process is alive.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Health"
+  /readyz:
+    get:
+      tags: [health]
+      operationId: getReadiness
+      summary: Readiness probe
+      description: Checks the control-plane database. Returns 503 while draining or when a check fails.
+      security: []
+      responses:
+        "200":
+          description: Ready.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Health"
+        "503":
+          description: Not ready.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Health"
+
+  /platform/v1/auth/login:
+    post:
+      tags: [auth]
+      operationId: login
+      summary: Sign in with email and password
+      description: |
+        Opens a password-only session (`aal` 1, at most 10 minutes) that can only
+        complete MFA: enroll when `mfa_enrolled` is false, otherwise verify
+        (TOTP, or a passkey when `passkey_enrolled`). Wrong password, unknown
+        account and disabled account return the same 401.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [email, password]
+              properties:
+                email: { type: string }
+                password: { type: string }
+      responses:
+        "200":
+          description: Signed in; sets the session cookie.
+          headers:
+            Set-Cookie:
+              $ref: "#/components/headers/SessionCookie"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SessionInfo"
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/CrossSite" }
+        "415": { $ref: "#/components/responses/NotJSON" }
+        "429": { $ref: "#/components/responses/TooManyRequests" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+  /platform/v1/auth/session:
+    get:
+      tags: [auth]
+      operationId: getSession
+      summary: Current admin and session
+      description: Any `aal`; slides the idle expiry. 401 clears the cookie.
+      responses:
+        "200":
+          description: The current session.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SessionInfo"
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "429": { $ref: "#/components/responses/TooManyRequests" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+  /platform/v1/auth/logout:
+    post:
+      tags: [auth]
+      operationId: logout
+      summary: Revoke the current session
+      description: Any `aal`; clears the cookie.
+      responses:
+        "204": { description: Signed out. }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/CrossSite" }
+        "415": { $ref: "#/components/responses/NotJSON" }
+        "429": { $ref: "#/components/responses/TooManyRequests" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+  /platform/v1/auth/logout-all:
+    post:
+      tags: [auth]
+      operationId: logoutAll
+      summary: Revoke every session of the current admin
+      description: Requires `aal` 2.
+      responses:
+        "204": { description: All sessions revoked. }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "415": { $ref: "#/components/responses/NotJSON" }
+        "429": { $ref: "#/components/responses/TooManyRequests" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+  /platform/v1/auth/mfa/totp/enrollment:
+    post:
+      tags: [auth]
+      operationId: beginTOTPEnrollment
+      summary: Start TOTP enrollment
+      description: |
+        Only while no authenticator is confirmed. A repeat call replaces the
+        pending secret. 409 when an authenticator is already confirmed.
+      responses:
+        "200":
+          description: The pending secret (base32, SHA-1, 6 digits, 30 s).
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [secret, otpauth_uri]
+                properties:
+                  secret: { type: string }
+                  otpauth_uri: { type: string }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/CrossSite" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "415": { $ref: "#/components/responses/NotJSON" }
+        "429": { $ref: "#/components/responses/TooManyRequests" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+  /platform/v1/auth/mfa/totp/enrollment/confirm:
+    post:
+      tags: [auth]
+      operationId: confirmTOTPEnrollment
+      summary: Confirm TOTP enrollment
+      description: |
+        Confirms the pending secret and replaces the session with a new `aal` 2
+        session (new cookie). Returns 10 recovery codes, shown once.
+      requestBody:
+        $ref: "#/components/requestBodies/Code"
+      responses:
+        "200":
+          description: Enrolled; new session cookie.
+          headers:
+            Set-Cookie:
+              $ref: "#/components/headers/SessionCookie"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StepUpResult"
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/CrossSite" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "415": { $ref: "#/components/responses/NotJSON" }
+        "429": { $ref: "#/components/responses/TooManyRequests" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+  /platform/v1/auth/mfa/totp/verify:
+    post:
+      tags: [auth]
+      operationId: verifyTOTP
+      summary: Step up with a TOTP code
+      description: Steps the session up to `aal` 2 (new cookie). Each time step is accepted once. 403 when locked after 10 consecutive failures.
+      requestBody:
+        $ref: "#/components/requestBodies/Code"
+      responses:
+        "200":
+          description: Stepped up; new session cookie.
+          headers:
+            Set-Cookie:
+              $ref: "#/components/headers/SessionCookie"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StepUpResult"
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "415": { $ref: "#/components/responses/NotJSON" }
+        "429": { $ref: "#/components/responses/TooManyRequests" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+  /platform/v1/auth/mfa/recovery-codes/verify:
+    post:
+      tags: [auth]
+      operationId: verifyRecoveryCode
+      summary: Step up with a recovery code
+      description: Case, spaces and hyphens are ignored. Consumes the code, unlocks TOTP and steps up to `aal` 2.
+      requestBody:
+        $ref: "#/components/requestBodies/Code"
+      responses:
+        "200":
+          description: Stepped up; new session cookie.
+          headers:
+            Set-Cookie:
+              $ref: "#/components/headers/SessionCookie"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StepUpResult"
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/CrossSite" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "415": { $ref: "#/components/responses/NotJSON" }
+        "429": { $ref: "#/components/responses/TooManyRequests" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+  /platform/v1/auth/mfa/recovery-codes:
+    post:
+      tags: [auth]
+      operationId: regenerateRecoveryCodes
+      summary: Replace the recovery codes
+      description: Requires `aal` 2 and a current TOTP code. Revokes unused codes and returns 10 new ones.
+      requestBody:
+        $ref: "#/components/requestBodies/Code"
+      responses:
+        "200":
+          description: The new codes.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [recovery_codes]
+                properties:
+                  recovery_codes:
+                    type: array
+                    items: { type: string }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "415": { $ref: "#/components/responses/NotJSON" }
+        "429": { $ref: "#/components/responses/TooManyRequests" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+  /platform/v1/auth/mfa/passkeys:
+    get:
+      tags: [auth]
+      operationId: listPasskeys
+      summary: List the admin's passkeys
+      description: Requires `aal` 2. Never returns key material or credential ids.
+      responses:
+        "200":
+          description: Active passkeys.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [passkeys]
+                properties:
+                  passkeys:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/Passkey"
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "429": { $ref: "#/components/responses/TooManyRequests" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+  /platform/v1/auth/mfa/passkeys/registration:
+    post:
+      tags: [auth]
+      operationId: beginPasskeyRegistration
+      summary: Start passkey registration
+      description: |
+        Requires `aal` 2, a current TOTP code and a name (1–64 printable
+        characters). Returns WebAuthn creation options for
+        `navigator.credentials.create`. 409 at 10 active passkeys.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [code, name]
+              properties:
+                code: { type: string }
+                name: { type: string, minLength: 1, maxLength: 64 }
+      responses:
+        "200":
+          description: PublicKeyCredentialCreationOptions.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WebAuthnOptions"
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "415": { $ref: "#/components/responses/NotJSON" }
+        "429": { $ref: "#/components/responses/TooManyRequests" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+  /platform/v1/auth/mfa/passkeys/registration/finish:
+    post:
+      tags: [auth]
+      operationId: finishPasskeyRegistration
+      summary: Finish passkey registration
+      description: |
+        Requires `aal` 2; the body is the `PublicKeyCredential` JSON (at most
+        64 KiB). 409 without a live ceremony (5 minutes, single use).
+      requestBody:
+        $ref: "#/components/requestBodies/PublicKeyCredential"
+      responses:
+        "201":
+          description: Registered.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Passkey"
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "415": { $ref: "#/components/responses/NotJSON" }
+        "429": { $ref: "#/components/responses/TooManyRequests" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+  /platform/v1/auth/mfa/passkeys/assertion:
+    post:
+      tags: [auth]
+      operationId: beginPasskeyAssertion
+      summary: Start a passkey step-up
+      description: Any `aal`. Returns request options listing the admin's passkeys. 409 when the admin has no passkey.
+      responses:
+        "200":
+          description: PublicKeyCredentialRequestOptions.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WebAuthnOptions"
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/CrossSite" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "415": { $ref: "#/components/responses/NotJSON" }
+        "429": { $ref: "#/components/responses/TooManyRequests" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+  /platform/v1/auth/mfa/passkeys/assertion/finish:
+    post:
+      tags: [auth]
+      operationId: finishPasskeyAssertion
+      summary: Finish a passkey step-up
+      description: |
+        Verifies origin, RP ID, challenge, user verification, signature and
+        signature counter, then steps up to `aal` 2 like TOTP verify.
+      requestBody:
+        $ref: "#/components/requestBodies/PublicKeyCredential"
+      responses:
+        "200":
+          description: Stepped up; new session cookie.
+          headers:
+            Set-Cookie:
+              $ref: "#/components/headers/SessionCookie"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StepUpResult"
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/CrossSite" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "415": { $ref: "#/components/responses/NotJSON" }
+        "429": { $ref: "#/components/responses/TooManyRequests" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+  /platform/v1/auth/mfa/passkeys/{id}/revoke:
+    post:
+      tags: [auth]
+      operationId: revokePasskey
+      summary: Revoke a passkey
+      description: Requires `aal` 2. 404 for an unknown, foreign or already revoked passkey.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "204": { description: Revoked. }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "415": { $ref: "#/components/responses/NotJSON" }
+        "429": { $ref: "#/components/responses/TooManyRequests" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+
+  /platform/v1/authz/me:
+    get:
+      tags: [authz]
+      operationId: getMyPermissions
+      summary: The caller's roles and unconditional actions
+      description: Requires `aal` 2. For UI hints only; every route still checks on the server.
+      responses:
+        "200":
+          description: Roles and actions.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [realm, kind, roles, actions]
+                properties:
+                  realm: { type: string, enum: [platform, org] }
+                  kind: { type: string }
+                  roles:
+                    type: array
+                    items: { type: string }
+                  actions:
+                    type: array
+                    items: { type: string }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "429": { $ref: "#/components/responses/TooManyRequests" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+  /platform/v1/authz/catalog:
+    get:
+      tags: [authz]
+      operationId: getPermissionCatalog
+      summary: The permission catalog
+      description: Requires `aal` 2 and `platform.authz_catalog.read`.
+      x-required-permission: platform.authz_catalog.read
+      responses:
+        "200":
+          description: Every catalog action.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [actions]
+                properties:
+                  actions:
+                    type: array
+                    items:
+                      type: object
+                      required: [name, min_aal, description]
+                      properties:
+                        name: { type: string }
+                        min_aal: { type: integer, enum: [1, 2] }
+                        description: { type: string }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "429": { $ref: "#/components/responses/TooManyRequests" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+
+  /platform/v1/audit/entries:
+    get:
+      tags: [audit]
+      operationId: listAuditEntries
+      summary: Page through the platform audit log
+      description: Requires `aal` 2 and `platform.audit_log.read`. Ascending `seq`; `next` is omitted on the last page.
+      x-required-permission: platform.audit_log.read
+      parameters:
+        - name: after
+          in: query
+          description: Sequence number to start after (default 0).
+          schema: { type: integer, format: int64, minimum: 0 }
+        - $ref: "#/components/parameters/Limit"
+      responses:
+        "200":
+          description: A page of entries.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [entries]
+                properties:
+                  entries:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/AuditEntry"
+                  next: { type: integer, format: int64 }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "429": { $ref: "#/components/responses/TooManyRequests" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+  /platform/v1/audit/head:
+    get:
+      tags: [audit]
+      operationId: getAuditHead
+      summary: The audit chain head
+      description: Requires `aal` 2 and `platform.audit_log.read`. Record it as an external anchor for `core-api audit verify -anchor <seq>:<hash>`.
+      x-required-permission: platform.audit_log.read
+      responses:
+        "200":
+          description: The newest entry's sequence number and hash (hex).
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [seq, hash]
+                properties:
+                  seq: { type: integer, format: int64 }
+                  hash: { type: string }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "429": { $ref: "#/components/responses/TooManyRequests" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+
+  /platform/v1/organizations:
+    get:
+      tags: [organizations]
+      operationId: listOrganizations
+      summary: Page through organizations
+      description: Requires `aal` 2 and `platform.organizations.read`. Creation order; `next` is omitted on the last page.
+      x-required-permission: platform.organizations.read
+      parameters:
+        - name: after
+          in: query
+          description: Organization id to start after.
+          schema: { type: string, format: uuid }
+        - $ref: "#/components/parameters/Limit"
+      responses:
+        "200":
+          description: A page of organizations.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [organizations]
+                properties:
+                  organizations:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/Organization"
+                  next: { type: string, format: uuid }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "429": { $ref: "#/components/responses/TooManyRequests" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+    post:
+      tags: [organizations]
+      operationId: createOrganization
+      summary: Create an organization
+      description: |
+        Requires `aal` 2 and `platform.organizations.create`. Returns 202 with
+        the organization in status `provisioning`; a background worker
+        provisions it (poll until `active` or `failed`). 503 when no tenant
+        cluster is configured or the creation limit cannot be checked.
+      x-required-permission: platform.organizations.create
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [slug, display_name]
+              properties:
+                slug:
+                  type: string
+                  pattern: "^[a-z0-9]([a-z0-9-]{1,61}[a-z0-9])$"
+                display_name: { type: string, minLength: 1, maxLength: 200 }
+      responses:
+        "202":
+          description: Accepted for provisioning.
+          headers:
+            Location:
+              schema: { type: string }
+              description: The organization's URL.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Organization"
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "429": { $ref: "#/components/responses/TooManyRequests" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+  /platform/v1/organizations/{id}:
+    get:
+      tags: [organizations]
+      operationId: getOrganization
+      summary: Get an organization
+      description: Requires `aal` 2 and `platform.organizations.read`. 404 for an unknown or malformed id.
+      x-required-permission: platform.organizations.read
+      parameters:
+        - $ref: "#/components/parameters/OrganizationID"
+      responses:
+        "200":
+          description: The organization.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Organization"
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "429": { $ref: "#/components/responses/TooManyRequests" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+  /platform/v1/organizations/{id}/provision:
+    post:
+      tags: [organizations]
+      operationId: retryProvisioning
+      summary: Retry provisioning
+      description: |
+        Requires `aal` 2 and `platform.organizations.create`. Retries a `failed`
+        organization (202, audited); 200 unchanged if already `active`, 202 if
+        still `provisioning`; 409 for other states (for example `suspended`).
+      x-required-permission: platform.organizations.create
+      parameters:
+        - $ref: "#/components/parameters/OrganizationID"
+      responses:
+        "200":
+          description: Already active.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Organization"
+        "202":
+          description: Provisioning (again).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Organization"
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "429": { $ref: "#/components/responses/TooManyRequests" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+
+components:
+  securitySchemes:
+    adminSession:
+      type: apiKey
+      in: cookie
+      name: __Host-hosty_admin_session
+      description: Platform-admin session token (HttpOnly, Secure, SameSite=Strict). Most routes require `aal` 2.
+  parameters:
+    Limit:
+      name: limit
+      in: query
+      description: Page size (default 50).
+      schema: { type: integer, minimum: 1, maximum: 200 }
+    OrganizationID:
+      name: id
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+  headers:
+    SessionCookie:
+      description: "`__Host-hosty_admin_session` (Secure; HttpOnly; SameSite=Strict; Path=/)."
+      schema: { type: string }
+    RetryAfter:
+      description: Seconds until a retry can succeed.
+      schema: { type: integer, minimum: 1 }
+  requestBodies:
+    Code:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [code]
+            properties:
+              code: { type: string }
+    PublicKeyCredential:
+      required: true
+      description: WebAuthn `PublicKeyCredential` JSON, at most 64 KiB.
+      content:
+        application/json:
+          schema:
+            type: object
+  responses:
+    BadRequest:
+      description: Malformed request (unknown fields, trailing data, invalid values).
+      content:
+        application/problem+json:
+          schema: { $ref: "#/components/schemas/Problem" }
+    Unauthorized:
+      description: Not authenticated, or the credentials or code are wrong.
+      content:
+        application/problem+json:
+          schema: { $ref: "#/components/schemas/Problem" }
+    Forbidden:
+      description: Authenticated but not allowed (assurance level, permission, lockout or cross-site request).
+      content:
+        application/problem+json:
+          schema: { $ref: "#/components/schemas/Problem" }
+    CrossSite:
+      description: Cross-site request rejected.
+      content:
+        application/problem+json:
+          schema: { $ref: "#/components/schemas/Problem" }
+    NotFound:
+      description: Not found.
+      content:
+        application/problem+json:
+          schema: { $ref: "#/components/schemas/Problem" }
+    Conflict:
+      description: The request conflicts with the current state.
+      content:
+        application/problem+json:
+          schema: { $ref: "#/components/schemas/Problem" }
+    NotJSON:
+      description: Content-Type must be application/json.
+      content:
+        application/problem+json:
+          schema: { $ref: "#/components/schemas/Problem" }
+    TooManyRequests:
+      description: Over a rate limit or a failure lockout.
+      headers:
+        Retry-After: { $ref: "#/components/headers/RetryAfter" }
+      content:
+        application/problem+json:
+          schema: { $ref: "#/components/schemas/Problem" }
+    Unavailable:
+      description: A dependency (database, secret store, tenant cluster) or a fail-closed rate limit is unavailable.
+      headers:
+        Retry-After: { $ref: "#/components/headers/RetryAfter" }
+      content:
+        application/problem+json:
+          schema: { $ref: "#/components/schemas/Problem" }
+  schemas:
+    Problem:
+      type: object
+      description: RFC 9457 problem details.
+      required: [type, title, status]
+      properties:
+        type: { type: string }
+        title: { type: string }
+        status: { type: integer }
+        detail: { type: string }
+        request_id: { type: string }
+    Health:
+      type: object
+      required: [status]
+      properties:
+        status: { type: string }
+        checks:
+          type: object
+          additionalProperties: { type: string }
+    SessionInfo:
+      type: object
+      required: [admin, session]
+      properties:
+        admin:
+          type: object
+          required: [id, email, mfa_enrolled, passkey_enrolled]
+          properties:
+            id: { type: string }
+            email: { type: string }
+            mfa_enrolled: { type: boolean }
+            passkey_enrolled: { type: boolean }
+        session:
+          type: object
+          required: [id, aal, mfa_required, expires_at]
+          properties:
+            id: { type: string }
+            aal: { type: integer, enum: [1, 2] }
+            mfa_required: { type: boolean }
+            expires_at: { type: string, format: date-time }
+    StepUpResult:
+      description: The new `aal` 2 session, plus recovery codes when they were just issued or consumed.
+      allOf:
+        - $ref: "#/components/schemas/SessionInfo"
+        - type: object
+          properties:
+            recovery_codes:
+              type: array
+              items: { type: string }
+            recovery_codes_remaining: { type: integer, minimum: 0 }
+    Passkey:
+      type: object
+      required: [id, name, created_at, last_used_at]
+      properties:
+        id: { type: string }
+        name: { type: string }
+        created_at: { type: string, format: date-time }
+        last_used_at:
+          type: [string, "null"]
+          format: date-time
+    WebAuthnOptions:
+      type: object
+      required: [publicKey]
+      properties:
+        publicKey:
+          type: object
+          description: WebAuthn options, passed to `navigator.credentials` as-is.
+    AuditEntry:
+      type: object
+      required: [seq, occurred_at, actor_type, actor_id, action, outcome, target_type, target_id, request_id, ip, details, prev_hash, hash]
+      properties:
+        seq: { type: integer, format: int64 }
+        occurred_at: { type: string, format: date-time }
+        actor_type: { type: string }
+        actor_id: { type: string }
+        action: { type: string }
+        outcome: { type: string }
+        target_type: { type: string }
+        target_id: { type: string }
+        request_id: { type: string }
+        ip: { type: string }
+        details:
+          type: object
+          additionalProperties: { type: string }
+        prev_hash: { type: string, description: hex }
+        hash: { type: string, description: hex }
+    Organization:
+      type: object
+      required: [id, slug, display_name, status, created_at, updated_at, provisioning]
+      properties:
+        id: { type: string, format: uuid }
+        slug: { type: string }
+        display_name: { type: string }
+        status: { type: string, enum: [provisioning, active, failed, suspended, deprovisioning, deleted] }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+        provisioning:
+          type: object
+          required: [cluster, migration_version, migration_status, attempts]
+          properties:
+            cluster: { type: string }
+            migration_version: { type: integer, format: int64 }
+            migration_status: { type: string, enum: [pending, running, succeeded, failed] }
+            attempts: { type: integer, minimum: 0 }
+            last_error: { type: string, description: Step and sanitized database message; never secret values. }
+            provisioned_at: { type: string, format: date-time }

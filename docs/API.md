@@ -1,12 +1,16 @@
 # API
 
-Status: **Proposed** conventions. No endpoints exist yet.
+Status: conventions **Proposed**; the endpoints in the registry below are implemented, and the platform API contract is validated (unit 2.1).
 
 ## Contract-first
 
-- OpenAPI 3.1 documents live in `packages/contracts/openapi/` (created in Phase 1).
-- Go server types and the TypeScript client (`packages/api-client`) are generated from or validated against the contract. Generator choice is Pending (candidates: `oapi-codegen` for Go, `openapi-typescript` for TS).
-- CI fails when implementation and contract drift.
+- OpenAPI 3.1 documents live in `packages/contracts/openapi/`. `platform.yaml` (unit 2.1) documents every route core-api serves: health probes, platform-admin auth and MFA, authorization, audit and organizations.
+- CI fails when implementation and contract drift (unit 2.1). Two checks run:
+  - `internal/app` contract tests build the real router. They fail when a mounted route is undocumented or a documented route is not mounted. They send every operation without a session and require 401 exactly where the contract requires the session. Every answer must be a documented status. Every `x-required-permission` must be a platform action in the permission catalog.
+  - Redocly CLI (pinned 2.98.0, `recommended-strict`, config `packages/contracts/redocly.yaml`) lints the document in the `docs` job. The only ignored findings are the health probes' lack of a 4xx response.
+- Response bodies are documented but not yet checked against the handlers' JSON; that check comes with the generated client (unit 2.10).
+- The TypeScript client (`packages/api-client`) will be generated from the contract (unit 2.10). Generator choice is Pending (candidates: `oapi-codegen` for Go, `openapi-typescript` for TS).
+- A route added without its contract entry fails the build: update `platform.yaml` in the same change.
 
 ## Conventions
 

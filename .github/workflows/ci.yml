@@ -24,6 +24,9 @@ jobs:
         with:
           node-version: 24
       - run: node scripts/check-docs.mjs
+      - name: Lint API contracts (OpenAPI 3.1, Redocly recommended-strict)
+        working-directory: packages/contracts
+        run: npx --yes @redocly/cli@2.98.0 lint openapi/platform.yaml
 
   core-api:
     runs-on: ubuntu-latest

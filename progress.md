@@ -2,7 +2,7 @@
 
 Single-page progress tracker. **Updated at the end of every logical unit and every phase** as a mandatory step of the development loop (see `CLAUDE.md` → "Progress tracking"). Detailed per-capability status: `docs/IMPLEMENTATION_STATUS.md`.
 
-Last updated: 2026-12-23 · Current phase: **Phase 2 (Administration)** · Next: **unit 2.1 (OpenAPI contract for the platform API)**
+Last updated: 2026-12-23 · Current phase: **Phase 2 (Administration)** · Next: **unit 2.2 (organization identities)**
 
 ## Phase overview
 
@@ -28,8 +28,8 @@ Phase 2 units (provisional, from `docs/ROADMAP.md`; refined as each starts):
 
 | Unit | Scope | Status |
 |------|-------|--------|
-| 2.1 | OpenAPI contract for the platform API, checked against the router | Next |
-| 2.2 | Organization identities in the tenant database; shared failure lockouts | Not started |
+| 2.1 | OpenAPI contract for the platform API, checked against the router | Complete (pushed) |
+| 2.2 | Organization identities in the tenant database; shared failure lockouts | Next |
 | 2.3 | Memberships, organization roles, org-realm authorization | Not started |
 | 2.4 | Invitations and the first owner | Not started |
 | 2.5 | Tenant audit chain | Not started |
@@ -225,4 +225,16 @@ Resolved: D-4 identity built in-house on vetted libraries (owner, 2026-12-22; AD
 - Known limits (SECURITY.md): identity failure lockouts are still per instance (unit 2.2); a Valkey restart refills buckets; no `RateLimit-*` headers yet; thresholds come from load tests later.
 - Housekeeping: the host ran out of memory twice (a killed background run; the WSL VM restarted). The stack was brought back up and OpenBao re-seeded. The race and test scripts now run one package at a time.
 - **Phase 1 complete:** all 11 units validated and pushed. Phase 2 units were drafted in `docs/ROADMAP.md` (provisional). Next: unit 2.1.
+
+### 2026-12-23 — Unit 2.1 OpenAPI contract
+
+- `packages/contracts/openapi/platform.yaml`: OpenAPI 3.1.1 contract for every route core-api serves (25 operations), with shared problem, rate-limit and session definitions, and the required permission per operation (`x-required-permission`).
+- `internal/app`: route wiring moved from `Run` into `newPlatform` (no behavior change), so tests build the real router.
+- New contract tests fail when the router and the contract drift:
+  - mounted and documented routes are compared both ways;
+  - operations sent without a session must answer 401 exactly where the contract requires the session, with a documented status;
+  - documented permissions must be in the catalog.
+- CI: the `docs` job lints the contract with Redocly CLI 2.98.0 (`recommended-strict`).
+- Verified: 6 of 7 drift mutants killed (the survivor is equivalent: the enforcer answers 401 without a principal); lint exits 1 on a broken document; full suite passes.
+- Limit: response bodies are documented but not yet checked against handlers (with the generated client, unit 2.10).
 

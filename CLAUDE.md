@@ -70,12 +70,14 @@ docs/                     architecture, security, database, API, AI, workflows, 
                           frontend, billing, infrastructure, roadmap, status, decisions, threat model
 infrastructure/docker/    compose.yaml (local stack), postgres/init, openbao/init.sh
 scripts/                  check-docs.mjs (documentation integrity check)
+packages/contracts/       openapi/platform.yaml (platform API contract), redocly.yaml
 services/core-api/        Go modular monolith (cmd/core-api, internal/{app,audit,authz,config,database,health,httpserver,identity,migrate,ratelimit,secrets,tenancy,testdb}, migrations/{controlplane,tenant})
 ```
 
 ## Commands
 
 - Docs check: `node scripts/check-docs.mjs`
+- API contract (from `packages/contracts`): `npx --yes @redocly/cli@2.98.0 lint openapi/platform.yaml`. Every new route needs its `platform.yaml` entry (the `internal/app` contract tests fail otherwise).
 - core-api (from `services/core-api`): `gofmt -l .`, `go vet ./...`, `go test -count=1 ./...`, `go run golang.org/x/vuln/cmd/govulncheck@latest ./...`
 - Integration tests: set `CORE_API_TEST_DATABASE_URL` (see `.env.example`) with the Compose stack running; without it they are skipped.
 - Migrations: add `services/core-api/migrations/<set>/NNNNN_name.sql` (forward-only, explicit GRANTs); never edit a pushed migration.

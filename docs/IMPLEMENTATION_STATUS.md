@@ -35,6 +35,12 @@ Legend: **Not started** · **In progress** · **Implemented** (code exists, not 
 | 1.7 Secret store integration (OpenBao) | Validated | 10 client unit tests against a fake OpenBao (versions, check-and-set, token reuse, renewal, a revoked token replaced once, login rejection, path validation, no redirects, response cap, outage fallback) and 1 integration test against a real OpenBao 2.7.4 (AppRole, policy denials, soft delete, re-login after token expiry). Also `TestPasswordRotation` (pool with a rotated password; outage falls back, denial fails closed), 2 app credential tests and secret-store config validation. All pass on Windows and with `-race` on Linux. 19 of 19 mutants killed after adding tests for 2 survivors. Live stack: core-api environment holds no credential, password rotation without restart (old password refused, readiness `ok`), MFA sign-in and `audit verify` with store credentials, no secrets in logs. govulncheck clean |
 | 1.5 Authorization core (default deny) | Validated | 8 authz unit tests (30 table cases, policy validation, 50,000-request randomized invariant check, middleware fail-closed cases) and 1 integration test via the session principal (Windows + Linux race); 11 of 12 mutants killed (the survivor is redundant defense in depth); live `/platform/v1/authz/me` and `/catalog` |
 
+## Phase 2 units
+
+| Unit | Status | Evidence |
+|------|--------|----------|
+| 2.1 OpenAPI contract for the platform API | Validated | `packages/contracts/openapi/platform.yaml` (OpenAPI 3.1.1, 25 operations). 3 contract tests build the real router through the new `newPlatform`:<br>- route set equals the contract;<br>- each operation sent without a session gets 401 exactly where the contract requires the session, and only documented statuses;<br>- documented permissions are platform catalog actions.<br>Mutation check: 6 of 7 drift mutants killed (renamed path, wrongly public or secured operation, unknown permission, undocumented status, unmounted routes). The survivor, authz routes without session middleware, is equivalent: the enforcer answers 401 without a principal. Redocly `recommended-strict` lint passes and exits 1 on a broken document. Full suite passes |
+
 ## Platform capabilities
 
 | Capability | Status |
