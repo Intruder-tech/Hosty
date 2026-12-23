@@ -155,7 +155,8 @@ jobs:
           for i in $(seq 60); do curl -fs -o /dev/null $U/readyz && break; sleep 1; done
           test "$(login "$PW")" = 429
           VP=$(grep '^VALKEY_PASSWORD=' infrastructure/docker/.env | cut -d= -f2-)
-          test "$($C exec -T -e VALKEYCLI_AUTH="$VP" valkey valkey-cli --scan --pattern 'lo:admin-login-email:*' | wc -l)" = 1
+          # One email lockout for the admin and one for the probe address.
+          test "$($C exec -T -e VALKEYCLI_AUTH="$VP" valkey valkey-cli --scan --pattern 'lo:admin-login-email:*' | wc -l)" = 2
           test -z "$($C exec -T -e VALKEYCLI_AUTH="$VP" valkey valkey-cli --scan --pattern '*lockout@ci*')"
       - name: Logs on failure
         if: failure()
