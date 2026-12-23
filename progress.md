@@ -2,7 +2,7 @@
 
 Single-page progress tracker. **Updated at the end of every logical unit and every phase** as a mandatory step of the development loop (see `CLAUDE.md` → "Progress tracking"). Detailed per-capability status: `docs/IMPLEMENTATION_STATUS.md`.
 
-Last updated: 2026-12-24 · Current phase: **Phase 2 (Administration)** · Next: **unit 2.8 (organization suspension and reactivation)**
+Last updated: 2026-12-24 · Current phase: **Phase 2 (Administration)** · Next: **unit 2.9 (break-glass access)**
 
 ## Phase overview
 
@@ -41,8 +41,8 @@ Phase 2 units (provisional, from `docs/ROADMAP.md`; refined as each starts):
 | 2.6b | Custom roles bounded by the catalog | Deferred (needs module actions) |
 | 2.7a | Recent second factor for privileged organization actions | Complete (pushed) |
 | 2.7b | Recent second factor for privileged platform actions | Complete (pushed; CI green) |
-| 2.8 | Organization suspension and reactivation | Next |
-| 2.9 | Break-glass access | Not started |
+| 2.8 | Organization suspension and reactivation | Complete (pushed) |
+| 2.9 | Break-glass access | Next |
 | 2.10 | Generated TypeScript client | Not started |
 
 Phase 1 units (complete): 1.1 skeleton · 1.2 PostgreSQL + migrations · 1.3 platform-admin auth · 1.4a TOTP MFA · 1.4b passkeys · 1.5 authorization · 1.6 audit log · 1.7 secret store · 1.8 tenant provisioning · 1.9 tenant routing · 1.10 rate limiting. All pushed.
@@ -344,3 +344,10 @@ Resolved: D-4 identity built in-house on vetted libraries (owner, 2026-12-22; AD
 - Creating organizations, suspending them and inviting a first owner now need a platform admin's second factor proved within the last 15 minutes, as for privileged organization actions.
 - Fix found while doing this: `/authz/me` dropped held actions when the second factor was no longer recent. It now lists them in both realms.
 - Committed at the owner's request without local test runs, because host memory was exhausted. CI run 51441710619 passed all three jobs, including the new test.
+
+### 2026-12-24 — Unit 2.8 Organization suspension and reactivation
+
+- Platform admins can suspend an active organization and reactivate it, giving an optional reason. Both need a recent second factor.
+- Suspension revokes all members' sessions, refuses sign-in and stops routing to the organization's database. It takes effect at once on the instance that served the request and within 15 seconds on others.
+- Both changes are recorded in the platform audit log. After reactivation, members sign in again.
+- Verified: 4 new tests, full suite, mutation testing 13/13 killed, govulncheck clean.

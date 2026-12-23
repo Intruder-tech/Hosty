@@ -120,3 +120,22 @@ func TestDescribeRedactsAndTruncates(t *testing.T) {
 		t.Fatalf("not truncated on a rune boundary: %d bytes", len(msg))
 	}
 }
+
+func TestCleanReason(t *testing.T) {
+	for in, ok := range map[string]bool{
+		"":                        true,
+		"unpaid invoice":          true,
+		"überfällig – 30 Tage":    true,
+		strings.Repeat("é", 500):  true,
+		strings.Repeat("a", 501):  false,
+		"line\nbreak":             false,
+		"bell\a":                  false,
+		"\x7f":                    false,
+		"bad \xff utf-8":          false,
+		"zero\u200bwidth is fine": true,
+	} {
+		if _, got := CleanReason(in); got != ok {
+			t.Errorf("CleanReason(%q) = %v, want %v", in, got, ok)
+		}
+	}
+}

@@ -617,3 +617,36 @@ func TestRouterWaitersShareAnOpenFailure(t *testing.T) {
 		t.Fatalf("%d secret reads for one failing open", cs.reads)
 	}
 }
+
+// Forget drops the cached pool, so a suspension takes effect on this
+// instance at once rather than after StatusTTL.
+func TestRouterForgetRechecksStatus(t *testing.T) {
+	e := newEnv(t)
+	ctx := testCtx(t)
+	o := e.activeOrgs(t, "forget-org")[0]
+	r := e.newRouter(t, RouterOptions{StatusTTL: time.Hour})
+	c, err := r.Acquire(ctx, orgPrincipal(o.ID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.Release()
+	if _, err := e.store.Suspend(ctx, o.ID, "", testActor); err != nil {
+		t.Fatal(err)
+	}
+	r.Forget(o.ID)
+	r.Forget("0194f5c2-7a1b-7c3d-9e8f-0123456789ab") // no pool: nothing happens
+	if n := r.poolCount(); n != 0 {
+		t.Fatalf("pools after Forget: %d", n)
+	}
+	if _, err := r.Acquire(ctx, orgPrincipal(o.ID)); !errors.Is(err, ErrTenantUnavailable) {
+		t.Fatalf("suspended tenant served after Forget: %v", err)
+	}
+	if _, err := e.store.Reactivate(ctx, o.ID, "", testActor); err != nil {
+		t.Fatal(err)
+	}
+	c, err = r.Acquire(ctx, orgPrincipal(o.ID))
+	if err != nil {
+		t.Fatalf("reactivated tenant: %v", err)
+	}
+	c.Release()
+}

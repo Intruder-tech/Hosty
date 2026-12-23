@@ -170,6 +170,10 @@ func newPlatform(ctx context.Context, cfg config.Config, creds credentials, pool
 	orgAuthn := func(h http.Handler) http.Handler { return orgIDs.RequireSession(orgIDs.RequireMFA(h)) }
 	orgCreateLimit := limits.Middleware(orgCreateRule, ratelimit.ClientNetwork)
 	createOrg := enforcer.Require(authz.PlatformOrganizationsCreate, nil)
+	evictTenant := func(string) {}
+	if router != nil {
+		evictTenant = router.Forget
+	}
 	mount := func(r chi.Router) {
 		r.Group(func(r chi.Router) {
 			r.Use(limits.Middleware(apiRule, ratelimit.ClientNetwork))
@@ -183,9 +187,11 @@ func newPlatform(ctx context.Context, cfg config.Config, creds credentials, pool
 			invitation.Routes(r, func(h http.Handler) http.Handler { return ids.RequireMFA(inviteOwner(h)) }, invites, platformActor, logger)
 			audit.Routes(r, ids.RequireMFA, enforcer.Require(authz.PlatformAuditLogRead, nil), pool, logger)
 			tenancy.Routes(r, tenancy.Middleware{
-				Authn:  ids.RequireMFA,
-				Read:   enforcer.Require(authz.PlatformOrganizationsRead, nil),
-				Create: func(h http.Handler) http.Handler { return orgCreateLimit(createOrg(h)) },
+				Authn:   ids.RequireMFA,
+				Read:    enforcer.Require(authz.PlatformOrganizationsRead, nil),
+				Create:  func(h http.Handler) http.Handler { return orgCreateLimit(createOrg(h)) },
+				Suspend: enforcer.Require(authz.PlatformOrganizationsSusp, nil),
+				Evict:   evictTenant,
 			}, orgs, prov, platformActor, logger)
 		})
 	}

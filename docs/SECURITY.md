@@ -143,6 +143,12 @@ MFA is mandatory for organization accounts, as for platform admins. The password
 - **Audit:** `tenancy.organization.created` (platform admin, same transaction), `tenancy.provisioning.retried`, `tenancy.provisioning.succeeded` and `tenancy.provisioning.failed` (actor `system`/`tenant-provisioner`).
 - **Limits:** core-api holds the provisioner credential, and with it owner-level access to every tenant database. Moving provisioning into a separate worker with its own identity is planned with the deployment topology (D-5). Organization creation is limited only by platform-admin authorization until rate limiting (unit 1.10). Tenant audit chains start with the first tenant business events (Phase 2). Suspension and deprovisioning are Phase 2.
 
+## Organization suspension (validated, unit 2.8)
+
+- **What it does:** a platform admin with `platform.organizations.suspend` and a second factor from the last 15 minutes moves an `active` organization to `suspended`. One control-plane transaction (row-locked, guarded by the current status) changes the status, revokes every live session of the organization's members, and records `tenancy.organization.suspended` with the reason (at most 500 characters, no control characters) and the number of sessions revoked. Reactivation is the reverse (`tenancy.organization.reactivated`); revoked sessions stay revoked. Nothing is deleted.
+- **Effect:** organization sign-in, session checks, invitation acceptance and owner invitations all require an active organization, so members are shut out at once. The router refuses a suspended tenant's database. On the instance that served the request the cached pool is dropped at once (`Router.Forget`); other instances stop within the 15-second status TTL. Provisioning retries and schema upgrades skip suspended organizations. All of this is tested, including that another organization is unaffected.
+- **Limits:** the suspension is recorded in the platform chain only. The organization's own chain is not written while its database is shut. Until the status TTL passes, another instance can still finish requests that hold a tenant connection, but no new session can reach it.
+
 ## Tenant connection routing (validated, unit 1.9)
 
 `tenancy.Router` (details: `DATABASE.md` → "Credentials and routing") is the only path from core-api to tenant data.

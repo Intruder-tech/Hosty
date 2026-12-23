@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -50,6 +51,13 @@ type env struct {
 	prov     *Provisioner
 	mu       sync.Mutex
 	orgs     []string
+	evicts   []string // organizations Router.Forget was asked to drop
+}
+
+func (e *env) evicted(id string) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.evicts = append(e.evicts, id)
 }
 
 // newEnv creates a migrated control plane used through a runtime role, and a
@@ -552,7 +560,7 @@ func TestRuntimeRoleCannotRepointTenantDatabase(t *testing.T) {
 func (e *env) router(prov *Provisioner) http.Handler {
 	pass := func(next http.Handler) http.Handler { return next }
 	r := chi.NewRouter()
-	Routes(r, Middleware{Authn: pass, Read: pass, Create: pass}, e.store, prov,
+	Routes(r, Middleware{Authn: pass, Read: pass, Create: pass, Suspend: pass, Evict: e.evicted}, e.store, prov,
 		func(*http.Request) Actor { return testActor }, discard)
 	return r
 }
@@ -792,5 +800,85 @@ func TestProvisionLeavesSuspendedOrganizations(t *testing.T) {
 	}
 	if got := e.get(t, o.ID); got.Status != "suspended" || got.Provisioning.Attempts != 0 {
 		t.Fatalf("suspended organization changed: %+v", got)
+	}
+}
+
+func TestSuspendAndReactivate(t *testing.T) {
+	e := newEnv(t)
+	ctx := testCtx(t)
+	o := e.activeOrgs(t, "susp-api")[0]
+	h := e.router(e.prov)
+	// Two live sessions and one already revoked, in the control plane.
+	for _, revoked := range []bool{false, false, true} {
+		q := `INSERT INTO org_sessions (organization_id, user_id, token_hash, aal, idle_expires_at, expires_at, revoked_at)
+			VALUES ($1, gen_random_uuid(), sha256(gen_random_uuid()::text::bytea), 2, now() + interval '1 hour', now() + interval '1 hour',
+			        CASE WHEN $2 THEN now() END)`
+		if _, err := e.cp.Exec(ctx, q, o.ID, revoked); err != nil {
+			t.Fatal(err)
+		}
+	}
+	path := "/platform/v1/organizations/" + o.ID
+	for name, c := range map[string]struct {
+		path, body string
+		code       int
+	}{
+		"unknown":       {"/platform/v1/organizations/0194f5c2-7a1b-7c3d-9e8f-0123456789ab/suspend", "", 404},
+		"malformed id":  {"/platform/v1/organizations/nope/suspend", "", 404},
+		"reactivate":    {path + "/reactivate", "", 409}, // still active
+		"long reason":   {path + "/suspend", `{"reason":"` + strings.Repeat("a", 501) + `"}`, 400},
+		"control":       {path + "/suspend", `{"reason":"a\u0007b"}`, 400},
+		"unknown field": {path + "/suspend", `{"status":"active"}`, 400},
+		"not json":      {path + "/suspend", `reason=x`, 400},
+		"two objects":   {path + "/suspend", `{}{}`, 400},
+	} {
+		if rec, body := do(t, h, http.MethodPost, c.path, c.body); rec.Code != c.code {
+			t.Errorf("%s: %d %v", name, rec.Code, body)
+		}
+	}
+	if acts := e.auditActions(t, o.ID); slices.Contains(acts, "tenancy.organization.suspended") {
+		t.Fatalf("refused requests changed the organization: %v", acts)
+	}
+
+	rec, body := do(t, h, http.MethodPost, path+"/suspend", `{"reason":"unpaid invoice"}`)
+	if rec.Code != 200 || body["status"] != StatusSuspended || rec.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("suspend: %d %v", rec.Code, body)
+	}
+	e.mu.Lock()
+	evicts := slices.Clone(e.evicts)
+	e.mu.Unlock()
+	if !slices.Equal(evicts, []string{o.ID}) {
+		t.Fatalf("evicted %v", evicts)
+	}
+	var live int
+	if err := e.cp.QueryRow(ctx, `SELECT count(*) FROM org_sessions WHERE organization_id = $1 AND revoked_at IS NULL`, o.ID).Scan(&live); err != nil || live != 0 {
+		t.Fatalf("live sessions after suspension: %d (%v)", live, err)
+	}
+	if rec, _ := do(t, h, http.MethodPost, path+"/suspend", ""); rec.Code != 409 {
+		t.Errorf("suspend twice: %d", rec.Code)
+	}
+	if rec, _ := do(t, h, http.MethodPost, path+"/provision", ""); rec.Code != 409 {
+		t.Errorf("provision while suspended: %d", rec.Code)
+	}
+	rec, body = do(t, h, http.MethodPost, path+"/reactivate", "")
+	if rec.Code != 200 || body["status"] != StatusActive {
+		t.Fatalf("reactivate: %d %v", rec.Code, body)
+	}
+	if !slices.Equal(e.evicts, []string{o.ID}) {
+		t.Errorf("reactivation evicted: %v", e.evicts)
+	}
+	if rec, _ := do(t, h, http.MethodPost, path+"/reactivate", "{}"); rec.Code != 409 {
+		t.Errorf("reactivate twice: %d", rec.Code)
+	}
+
+	var reason, revoked string
+	if err := e.cp.QueryRow(ctx, `SELECT details::jsonb->>'reason', details::jsonb->>'sessions_revoked' FROM platform_audit_log
+		WHERE target_id = $1 AND action = 'tenancy.organization.suspended'`, o.ID).Scan(&reason, &revoked); err != nil {
+		t.Fatal(err)
+	}
+	if reason != "unpaid invoice" || revoked != "2" {
+		t.Fatalf("suspension record: reason %q, sessions %s", reason, revoked)
+	}
+	if acts := e.auditActions(t, o.ID); acts[len(acts)-1] != "tenancy.organization.reactivated" {
+		t.Fatalf("reactivation not audited: %v", acts)
 	}
 }

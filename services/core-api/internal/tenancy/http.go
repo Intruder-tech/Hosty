@@ -1,6 +1,8 @@
 package tenancy
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -18,6 +20,12 @@ type Middleware struct {
 	Authn  func(http.Handler) http.Handler // platform session at aal 2
 	Read   func(http.Handler) http.Handler // platform.organizations.read
 	Create func(http.Handler) http.Handler // platform.organizations.create
+	// Suspend guards suspension and reactivation
+	// (platform.organizations.suspend).
+	Suspend func(http.Handler) http.Handler
+	// Evict, if set, drops this instance's cached tenant pool after a
+	// suspension (Router.Forget), so routing stops at once here.
+	Evict func(orgID string)
 }
 
 // ActorFunc returns the authenticated actor of a request (never client
@@ -36,17 +44,21 @@ const (
 //	POST /platform/v1/organizations                 create; provisioning runs in the background (202)
 //	GET  /platform/v1/organizations/{id}            one organization with provisioning state
 //	POST /platform/v1/organizations/{id}/provision  retry a failed provisioning (202)
+//	POST /platform/v1/organizations/{id}/suspend    suspend an active organization
+//	POST /platform/v1/organizations/{id}/reactivate reactivate a suspended one
 //
 // prov may be nil (no tenant cluster configured): reads work, creating and
 // retrying answer 503.
 func Routes(r chi.Router, mw Middleware, store *Store, prov *Provisioner, actor ActorFunc, logger *slog.Logger) {
-	h := &handlers{store: store, prov: prov, actor: actor, logger: logger}
+	h := &handlers{store: store, prov: prov, actor: actor, evict: mw.Evict, logger: logger}
 	r.Route("/platform/v1/organizations", func(r chi.Router) {
 		r.Use(mw.Authn, noStore)
 		r.With(mw.Read).Get("/", h.list)
 		r.With(mw.Create).Post("/", h.create)
 		r.With(mw.Read).Get("/{id}", h.get)
 		r.With(mw.Create).Post("/{id}/provision", h.retry)
+		r.With(mw.Suspend).Post("/{id}/suspend", h.changeStatus(store.Suspend, true))
+		r.With(mw.Suspend).Post("/{id}/reactivate", h.changeStatus(store.Reactivate, false))
 	})
 }
 
@@ -54,6 +66,7 @@ type handlers struct {
 	store  *Store
 	prov   *Provisioner
 	actor  ActorFunc
+	evict  func(orgID string)
 	logger *slog.Logger
 }
 
@@ -180,4 +193,48 @@ func (h *handlers) retry(w http.ResponseWriter, r *http.Request) {
 	}
 	h.prov.Wake()
 	writeJSON(w, http.StatusAccepted, o)
+}
+
+type statusChange func(ctx context.Context, id, reason string, actor Actor) (Organization, error)
+
+// changeStatus serves suspend and reactivate. The body is optional:
+// {"reason": "..."} (at most 500 characters, recorded in the audit log).
+func (h *handlers) changeStatus(change statusChange, suspend bool) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		var in struct {
+			Reason string `json:"reason"`
+		}
+		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBodyBytes))
+		if err == nil && len(bytes.TrimSpace(body)) > 0 {
+			dec := json.NewDecoder(bytes.NewReader(body))
+			dec.DisallowUnknownFields()
+			if err = dec.Decode(&in); err == nil && dec.Decode(&struct{}{}) != io.EOF {
+				err = errors.New("trailing data")
+			}
+		}
+		if err != nil {
+			httpserver.WriteProblem(w, r, http.StatusBadRequest, "body must be empty or one JSON object with reason")
+			return
+		}
+		id := chi.URLParam(r, "id")
+		o, err := change(r.Context(), id, in.Reason, h.actor(r))
+		switch {
+		case errors.Is(err, ErrNotFound):
+			httpserver.WriteProblem(w, r, http.StatusNotFound, "organization not found")
+			return
+		case errors.Is(err, ErrInvalid):
+			httpserver.WriteProblem(w, r, http.StatusBadRequest, "reason must be at most 500 characters without control characters")
+			return
+		case errors.Is(err, ErrWrongStatus):
+			httpserver.WriteProblem(w, r, http.StatusConflict, "organization is not in a status this change applies to")
+			return
+		case err != nil:
+			h.internal(w, r, "organization status change failed", err)
+			return
+		}
+		if suspend && h.evict != nil {
+			h.evict(o.ID)
+		}
+		writeJSON(w, http.StatusOK, o)
+	}
 }

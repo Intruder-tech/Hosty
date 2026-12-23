@@ -888,3 +888,41 @@ func TestPrivilegedActionsNeedRecentMFA(t *testing.T) {
 		t.Fatalf("inside the window: %d %v", code, body)
 	}
 }
+
+// TestSuspendedOrganizationIsShut: suspension (unit 2.8) ends members'
+// sessions, refuses sign-in and tenant connections, and reactivation lets
+// members sign in again (old sessions stay revoked).
+func TestSuspendedOrganizationIsShut(t *testing.T) {
+	e := newEnv(t)
+	s := e.build("acme")
+	other := e.build("globex")
+	ctx := tenanttest.Ctx(t)
+	owner, _ := e.session(s, "owner")
+	otherOwner, _ := e.session(other, "owner")
+	op := tenancy.Actor{Type: "platform_admin", ID: "0190a000-0000-7000-8000-00000000a11d"}
+	if _, err := e.te.Store.Suspend(ctx, s.org.ID, "test", op); err != nil {
+		t.Fatal(err)
+	}
+	if code, _ := e.get("/org/v1/members", owner); code != http.StatusUnauthorized {
+		t.Errorf("session after suspension: %d", code)
+	}
+	if _, _, err := e.ids.Login(ctx, s.org.Slug, "owner@example.com", password, testIP, "test"); err == nil {
+		t.Errorf("sign-in to a suspended organization")
+	}
+	if _, err := e.te.Router.Acquire(ctx, authz.Principal{Realm: authz.RealmOrg, ID: s.users["owner"], OrgID: s.org.ID}); !errors.Is(err, tenancy.ErrTenantUnavailable) {
+		t.Errorf("tenant connection while suspended: %v", err)
+	}
+	// Another organization is unaffected.
+	if code, _ := e.get("/org/v1/members", otherOwner); code != http.StatusOK {
+		t.Errorf("other organization: %d", code)
+	}
+	if _, err := e.te.Store.Reactivate(ctx, s.org.ID, "", op); err != nil {
+		t.Fatal(err)
+	}
+	if code, _ := e.get("/org/v1/members", owner); code != http.StatusUnauthorized {
+		t.Errorf("revoked session after reactivation: %d", code)
+	}
+	if _, _, err := e.ids.Login(ctx, s.org.Slug, "owner@example.com", password, testIP, "test"); err != nil {
+		t.Errorf("sign-in after reactivation: %v", err)
+	}
+}

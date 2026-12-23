@@ -720,6 +720,89 @@ paths:
         "409": { $ref: "#/components/responses/Conflict" }
         "429": { $ref: "#/components/responses/TooManyRequests" }
         "503": { $ref: "#/components/responses/Unavailable" }
+  /platform/v1/organizations/{id}/suspend:
+    post:
+      tags: [organizations]
+      operationId: suspendOrganization
+      summary: Suspend an organization
+      description: |
+        Requires `aal` 2, `platform.organizations.suspend` and a second factor
+        from the last 15 minutes. The body is optional.
+        Moves an `active` organization to `suspended` (`409` otherwise): its
+        members' sessions are revoked, sign-in is refused, and its database is
+        no longer routed to (at once on the instance that served the request,
+        within 15 seconds on others). Nothing is deleted. Audited as
+        `tenancy.organization.suspended` with the reason and the number of
+        sessions revoked.
+      x-required-permission: platform.organizations.suspend
+      parameters:
+        - $ref: "#/components/parameters/OrganizationID"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                reason:
+                  type: string
+                  maxLength: 500
+                  description: Recorded in the platform audit log; no control characters.
+      responses:
+        "200":
+          description: The organization afterwards.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Organization"
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "429": { $ref: "#/components/responses/TooManyRequests" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+  /platform/v1/organizations/{id}/reactivate:
+    post:
+      tags: [organizations]
+      operationId: reactivateOrganization
+      summary: Reactivate a suspended organization
+      description: |
+        Requires `aal` 2, `platform.organizations.suspend` and a second factor
+        from the last 15 minutes. The body is optional.
+        Moves a `suspended` organization back to `active` (`409` otherwise).
+        Members sign in again; sessions revoked by the suspension stay
+        revoked. Audited as `tenancy.organization.reactivated`.
+      x-required-permission: platform.organizations.suspend
+      parameters:
+        - $ref: "#/components/parameters/OrganizationID"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                reason:
+                  type: string
+                  maxLength: 500
+                  description: Recorded in the platform audit log; no control characters.
+      responses:
+        "200":
+          description: The organization afterwards.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Organization"
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "429": { $ref: "#/components/responses/TooManyRequests" }
+        "503": { $ref: "#/components/responses/Unavailable" }
   /org/v1/auth/login:
     post:
       tags: [org-auth]
