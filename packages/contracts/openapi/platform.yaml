@@ -483,10 +483,13 @@ paths:
                     type: array
                     items:
                       type: object
-                      required: [name, min_aal, description]
+                      required: [name, min_aal, recent_auth, description]
                       properties:
                         name: { type: string }
                         min_aal: { type: integer, enum: [1, 2] }
+                        recent_auth:
+                          type: boolean
+                          description: The action needs a second factor proved within the last 15 minutes.
                         description: { type: string }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
@@ -898,7 +901,7 @@ paths:
         - orgSession: []
       operationId: orgVerifyTOTP
       summary: Step up with a TOTP code
-      description: Steps the session up to `aal` 2 (new cookie). Each time step is accepted once. 403 when locked after 10 consecutive failures (a recovery code unlocks it).
+      description: Steps the session up to `aal` 2 (new cookie). On an `aal` 2 session it verifies again, which privileged actions need every 15 minutes. Each time step is accepted once. 403 when locked after 10 consecutive failures (a recovery code unlocks it).
       requestBody:
         $ref: "#/components/requestBodies/Code"
       responses:
@@ -1025,10 +1028,13 @@ paths:
                     type: array
                     items:
                       type: object
-                      required: [name, min_aal, description]
+                      required: [name, min_aal, recent_auth, description]
                       properties:
                         name: { type: string }
                         min_aal: { type: integer, enum: [1, 2] }
+                        recent_auth:
+                          type: boolean
+                          description: The action needs a second factor proved within the last 15 minutes.
                         description: { type: string }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
@@ -1192,7 +1198,9 @@ paths:
         for the invitation's scope (owners and admins: any; branch admins:
         their branch; department managers: their department). The role must
         be below the caller's own (owners may invite any role, including
-        owner). A refusal is `403` and is recorded in the organization's
+        owner). A second factor proved within the last 15 minutes is required
+        (otherwise `403` with detail `recent multi-factor verification
+        required`). A refusal is `403` and is recorded in the organization's
         audit chain. The invitation is single-use and lasts 72 hours; the
         token is returned once.
       x-required-permission: org.invitations.create
@@ -1270,7 +1278,9 @@ paths:
       description: |
         Requires an `aal` 2 organization session, `org.members.manage` for the
         member's current scope, and a role above the member's (owners: any).
-        Never on your own account (`409`). Refusals are recorded in the
+        Never on your own account (`409`). A second factor proved within the
+        last 15 minutes is required (otherwise `403` with detail `recent
+        multi-factor verification required`). Refusals are recorded in the
         organization's audit chain.
         The new role and scope must be within the caller's reach too. `400`
         when the scope does not fit the role or names a department of another
@@ -1319,7 +1329,9 @@ paths:
       description: |
         Requires an `aal` 2 organization session, `org.members.manage` for the
         member's current scope, and a role above the member's (owners: any).
-        Never on your own account (`409`). Refusals are recorded in the
+        Never on your own account (`409`). A second factor proved within the
+        last 15 minutes is required (otherwise `403` with detail `recent
+        multi-factor verification required`). Refusals are recorded in the
         organization's audit chain.
         Ends the member's sessions; they cannot sign in until enabled. `409`
         when it would leave the organization without an active owner. Send
@@ -1354,7 +1366,9 @@ paths:
       description: |
         Requires an `aal` 2 organization session, `org.members.manage` for the
         member's current scope, and a role above the member's (owners: any).
-        Never on your own account (`409`). Refusals are recorded in the
+        Never on your own account (`409`). A second factor proved within the
+        last 15 minutes is required (otherwise `403` with detail `recent
+        multi-factor verification required`). Refusals are recorded in the
         organization's audit chain.
         Send `Content-Type: application/json` (no body needed).
       x-required-permission: org.members.manage
@@ -1387,7 +1401,9 @@ paths:
       description: |
         Requires an `aal` 2 organization session, `org.members.manage` for the
         member's current scope, and a role above the member's (owners: any).
-        Never on your own account (`409`). Refusals are recorded in the
+        Never on your own account (`409`). A second factor proved within the
+        last 15 minutes is required (otherwise `403` with detail `recent
+        multi-factor verification required`). Refusals are recorded in the
         organization's audit chain.
         Removes the member's authenticator, revokes their unused recovery
         codes and ends their sessions; they enroll again at their next
@@ -1477,7 +1493,12 @@ components:
         application/problem+json:
           schema: { $ref: "#/components/schemas/Problem" }
     Forbidden:
-      description: Authenticated but not allowed (assurance level, permission, lockout or cross-site request).
+      description: |
+        Authenticated but not allowed (assurance level, permission, lockout or
+        cross-site request). When `detail` is `recent multi-factor verification
+        required`, the caller holds the permission but the action needs a second
+        factor proved within the last 15 minutes: verify again (for example
+        `POST /org/v1/auth/mfa/totp/verify`) and retry with the new session.
       content:
         application/problem+json:
           schema: { $ref: "#/components/schemas/Problem" }

@@ -141,11 +141,12 @@ func (s *Service) writeAdminError(w http.ResponseWriter, r *http.Request, p auth
 	case errors.As(err, &denied):
 		// Decided again outside the transaction, which records the refusal
 		// (with reason role_ceiling when only the ceiling refused).
-		if _, derr := s.decideGrant(r.Context(), p, authz.OrgMembersManage, denied.res, denied.role); derr != nil {
+		reason, derr := s.decideGrant(r.Context(), p, authz.OrgMembersManage, denied.res, denied.role)
+		if derr != nil {
 			httpserver.WriteProblem(w, r, http.StatusServiceUnavailable, "")
 			return
 		}
-		httpserver.WriteProblem(w, r, http.StatusForbidden, "forbidden")
+		authz.WriteDenied(w, r, reason)
 	case errors.Is(err, pgx.ErrNoRows):
 		httpserver.WriteProblem(w, r, http.StatusNotFound, "member not found")
 	case errors.Is(err, errSelf):

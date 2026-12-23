@@ -41,8 +41,10 @@ type env struct {
 	t   *testing.T
 	te  *tenanttest.Env
 	ids *identity.OrgService
-	srv *httptest.Server
-	h   *identity.Hasher
+	// secrets holds each enrolled account's TOTP secret, by name.
+	secrets map[string][]byte
+	srv     *httptest.Server
+	h       *identity.Hasher
 }
 
 func newEnv(t *testing.T) *env {
@@ -76,7 +78,7 @@ func newEnv(t *testing.T) *env {
 		},
 	}))
 	t.Cleanup(srv.Close)
-	return &env{t: t, te: te, ids: ids, srv: srv, h: h}
+	return &env{t: t, te: te, ids: ids, srv: srv, h: h, secrets: map[string][]byte{}}
 }
 
 // structure is one organization with two branches, three departments and
@@ -164,6 +166,7 @@ func (e *env) session(s *structure, name string) (full, pending string) {
 	if err != nil {
 		e.t.Fatalf("enroll %s: %v", name, err)
 	}
+	e.secrets[name] = raw
 	tok, _, err := e.ids.Login(ctx, s.org.Slug, name+"@example.com", password, testIP, "test")
 	if err != nil {
 		e.t.Fatal(err)
@@ -789,5 +792,99 @@ func TestMemberDisableAndMFAReset(t *testing.T) {
 		if !slices.Contains(acts, a) {
 			t.Errorf("chain lacks %s", a)
 		}
+	}
+}
+
+// TestPrivilegedActionsNeedRecentMFA: inviting and administering members
+// need a second factor proved within authz.RecentAuthWindow. An older
+// session is told to verify again (and the refusal is recorded); after
+// verifying, the same request succeeds. Reading needs no fresh factor.
+func TestPrivilegedActionsNeedRecentMFA(t *testing.T) {
+	e := newEnv(t)
+	s := e.build("acme")
+	ctx := tenanttest.Ctx(t)
+	admin, _ := e.session(s, "admin")
+	employee, pending := e.session(s, "employee")
+	// AuthAt is the second factor's time: none below aal 2.
+	for cookie, wantZero := range map[string]bool{pending: true, employee: false} {
+		ses, err := e.ids.Authenticate(ctx, strings.TrimPrefix(cookie, identity.OrgCookieName+"="))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if ses.AuthAt.IsZero() != wantZero || (!wantZero && time.Since(ses.AuthAt) > time.Minute) {
+			t.Fatalf("aal %d session: AuthAt %v", ses.AAL, ses.AuthAt)
+		}
+	}
+	age := func(name string, d time.Duration) {
+		t.Helper()
+		if _, err := e.te.ControlPlaneSuperuser(t).Exec(ctx, `UPDATE org_sessions SET created_at = now() - make_interval(secs => $2)
+			WHERE user_id = $1 AND revoked_at IS NULL`, s.users[name], d.Seconds()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	age("admin", authz.RecentAuthWindow+time.Minute)
+	age("employee", authz.RecentAuthWindow+time.Minute)
+
+	detail := func(body map[string]json.RawMessage) string {
+		var d string
+		_ = json.Unmarshal(body["detail"], &d)
+		return d
+	}
+	inv := invite{Email: "late@example.com", Role: "customer"}
+	if code, body := e.post("/org/v1/invitations", admin, inv); code != 403 || detail(body) != authz.RecentAuthRequired {
+		t.Fatalf("stale invitation: %d %v", code, body)
+	}
+	if code, body := e.post("/org/v1/members/"+s.users["peer"]+"/disable", admin, nil); code != 403 || detail(body) != authz.RecentAuthRequired {
+		t.Fatalf("stale disable: %d %v", code, body)
+	}
+	// Reading and revoking need no fresh factor.
+	if code, _ := e.get("/org/v1/members", admin); code != 200 {
+		t.Fatalf("stale read: %d", code)
+	}
+	// Nobody is asked to verify for what they could not do anyway: the
+	// ceiling (admin granting admin) and a missing grant (employee).
+	if code, body := e.post("/org/v1/invitations", admin, invite{Email: "a2@example.com", Role: "admin"}); code != 403 || detail(body) != "forbidden" {
+		t.Fatalf("stale and above the ceiling: %d %v", code, body)
+	}
+	if code, body := e.post("/org/v1/members/"+s.users["peer"]+"/disable", employee, nil); code != 403 || detail(body) != "forbidden" {
+		t.Fatalf("stale employee: %d %v", code, body)
+	}
+	var stale, ceiling int
+	if err := e.te.Superuser(t, s.org.ID).QueryRow(ctx, `
+		SELECT count(*) FILTER (WHERE details::jsonb->>'reason' = 'stale_authentication'),
+		       count(*) FILTER (WHERE details::jsonb->>'reason' = 'role_ceiling')
+		  FROM audit_log WHERE action = 'authz.access.denied'`).Scan(&stale, &ceiling); err != nil {
+		t.Fatal(err)
+	}
+	if stale != 2 || ceiling != 1 {
+		t.Fatalf("recorded %d stale and %d ceiling refusals, want 2 and 1", stale, ceiling)
+	}
+
+	// The admin verifies again (the next code: the current one is spent)
+	// and retries with the new session.
+	tok := strings.TrimPrefix(admin, identity.OrgCookieName+"=")
+	ses, err := e.ids.Authenticate(ctx, tok)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := e.ids.VerifyTOTP(ctx, ses, totp(e.secrets["admin"], time.Now().Add(30*time.Second)), testIP, "test")
+	if err != nil {
+		t.Fatalf("verify again: %v", err)
+	}
+	fresh := identity.OrgCookieName + "=" + res.Token
+	if code, body := e.post("/org/v1/invitations", fresh, inv); code != 201 {
+		t.Fatalf("fresh invitation: %d %v", code, body)
+	}
+	if code, body := e.post("/org/v1/members/"+s.users["peer"]+"/disable", fresh, nil); code != 200 {
+		t.Fatalf("fresh disable: %d %v", code, body)
+	}
+	// The old session was replaced by the verification.
+	if code, _ := e.get("/org/v1/members", admin); code != http.StatusUnauthorized {
+		t.Fatalf("old session after verifying again: %d", code)
+	}
+	// Just inside the window still counts.
+	age("admin", authz.RecentAuthWindow-time.Minute)
+	if code, body := e.post("/org/v1/members/"+s.users["peer"]+"/enable", fresh, nil); code != 200 {
+		t.Fatalf("inside the window: %d %v", code, body)
 	}
 }

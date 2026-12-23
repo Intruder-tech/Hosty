@@ -113,7 +113,7 @@ func (e *Enforcer) Require(action Action, res ResourceFunc) func(http.Handler) h
 						Details: map[string]string{"action": string(action), "reason": string(d.Reason), "org_id": p.OrgID},
 					})
 				}
-				httpserver.WriteProblem(w, r, http.StatusForbidden, "forbidden")
+				WriteDenied(w, r, d.Reason)
 				return
 			}
 			next.ServeHTTP(w, r.WithContext(context.WithValue(ctx, decisionKey{}, d)))
@@ -179,4 +179,19 @@ func writeJSON(w http.ResponseWriter, v any) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(http.StatusOK)
 	_ = json.NewEncoder(w).Encode(v)
+}
+
+// RecentAuthRequired is the problem detail of a 403 that a fresh second
+// factor would turn into an allowed request: the client verifies again
+// (an MFA verify route of its realm) and retries.
+const RecentAuthRequired = "recent multi-factor verification required"
+
+// WriteDenied writes the 403 for a refused decision. Only a stale
+// authentication is told apart; every other reason is "forbidden".
+func WriteDenied(w http.ResponseWriter, r *http.Request, reason Reason) {
+	detail := "forbidden"
+	if reason == StaleAuthentication {
+		detail = RecentAuthRequired
+	}
+	httpserver.WriteProblem(w, r, http.StatusForbidden, detail)
 }

@@ -92,6 +92,8 @@ Organization API (unit 2.3). Every route requires an `aal` 2 organization sessio
 | `POST /org/v1/members/{id}/enable` | Validated (unit 2.6a) | JSON content type, no body. Same authorization. `200` with the member |
 | `POST /org/v1/members/{id}/mfa-reset` | Validated (unit 2.6a) | JSON content type, no body. Same authorization; removes the authenticator, revokes unused recovery codes and ends the member's sessions. `200` with the member |
 
+Privileged organization routes (`POST /org/v1/invitations` and the four `/org/v1/members/{id}/…` routes) also need a second factor proved within the last 15 minutes (unit 2.7a). Otherwise they answer `403` with detail `recent multi-factor verification required`; the client verifies again (`POST /org/v1/auth/mfa/totp/verify` or `POST /org/v1/auth/mfa/recovery-codes/verify` on the `aal` 2 session, which issues a new session cookie) and retries. Catalog entries carry `recent_auth`.
+
 The same no-store, `415` and `403` cross-site rules as the platform auth routes apply, and the same MFA error statuses (`401 invalid verification code` keeps the session, `429` after 5 failures within 15 minutes per account). Rate limits use the `auth` rule (fail closed).
 
 Platform auth routes (unit 1.3) also send `Cache-Control: no-store`, and every non-GET request must be `Content-Type: application/json` (`415` otherwise) and must not carry `Sec-Fetch-Site: cross-site` or `same-site` (`403`). JSON content types force a CORS preflight, which core-api never approves, so cross-origin scripts cannot call these routes; `SameSite=Strict` stops cross-site form posts.

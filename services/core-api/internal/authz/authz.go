@@ -30,6 +30,7 @@ import (
 	"fmt"
 	"regexp"
 	"slices"
+	"time"
 )
 
 // Realm separates platform administration from organization (tenant) use.
@@ -59,10 +60,17 @@ func (a Action) Realm() Realm {
 
 // ActionSpec is a catalog entry.
 type ActionSpec struct {
-	Name        Action `json:"name"`
-	MinAAL      int    `json:"min_aal"` // minimum authenticator assurance level (1 or 2)
+	Name   Action `json:"name"`
+	MinAAL int    `json:"min_aal"` // minimum authenticator assurance level (1 or 2)
+	// RecentAuth requires a second factor proved within RecentAuthWindow
+	// (step-up re-verification for privileged actions, unit 2.7a).
+	RecentAuth  bool   `json:"recent_auth"`
 	Description string `json:"description"`
 }
+
+// RecentAuthWindow is how long a second-factor verification counts as
+// recent for actions with RecentAuth.
+const RecentAuthWindow = 15 * time.Minute
 
 // Principal is an authenticated actor. Build it only from server-side
 // identity state (a session, an API token, a workload identity).
@@ -72,8 +80,11 @@ type Principal struct {
 	ID    string
 	OrgID string // org realm only; from the membership, never the request
 	AAL   int
-	Roles []string
-	Attrs map[string]string
+	// AuthAt is when the principal last proved a second factor, on the
+	// server's clock; zero when unknown, which never counts as recent.
+	AuthAt time.Time
+	Roles  []string
+	Attrs  map[string]string
 }
 
 // Resource is the object acted on. OrgID and Attrs must come from the
@@ -96,7 +107,10 @@ const (
 	RealmMismatch    Reason = "realm_mismatch"
 	TenantMismatch   Reason = "tenant_mismatch"
 	InsufficientAAL  Reason = "insufficient_aal"
-	NoGrant          Reason = "no_matching_grant"
+	// StaleAuthentication: a grant matched, but the action needs a recent
+	// second factor (RecentAuth) and the principal's is older or unknown.
+	StaleAuthentication Reason = "stale_authentication"
+	NoGrant             Reason = "no_matching_grant"
 )
 
 // Decision is the outcome of an authorization check.
@@ -160,6 +174,8 @@ func NewEvaluator(p Policy) (*Evaluator, error) {
 			errs = append(errs, fmt.Errorf("action %q: name must be <platform|org>.<resource>.<verb>", a.Name))
 		case a.MinAAL < 1 || a.MinAAL > 2:
 			errs = append(errs, fmt.Errorf("action %q: MinAAL must be 1 or 2", a.Name))
+		case a.RecentAuth && a.MinAAL != 2:
+			errs = append(errs, fmt.Errorf("action %q: RecentAuth requires MinAAL 2", a.Name))
 		case a.Description == "":
 			errs = append(errs, fmt.Errorf("action %q: description required", a.Name))
 		}
@@ -237,6 +253,11 @@ func (e *Evaluator) decide(p Principal, a Action, res Resource) Decision {
 		}
 		for _, g := range role.Grants {
 			if g.Action == a && conditionsHold(g.When, p, res) {
+				// Freshness is checked only once a grant matched, so only
+				// those who would be allowed are asked to verify again.
+				if spec.RecentAuth && !recent(p.AuthAt) {
+					return Decision{Reason: StaleAuthentication, Role: role.Name}
+				}
 				return Decision{Allow: true, Reason: Allowed, Role: role.Name}
 			}
 		}
@@ -287,4 +308,10 @@ func (e *Evaluator) Catalog() []ActionSpec {
 	}
 	slices.SortFunc(out, func(x, y ActionSpec) int { return cmp.Compare(x.Name, y.Name) })
 	return out
+}
+
+// recent reports whether a second factor proved at t still counts for
+// RecentAuth actions. A zero t never does.
+func recent(t time.Time) bool {
+	return !t.IsZero() && time.Since(t) <= RecentAuthWindow
 }

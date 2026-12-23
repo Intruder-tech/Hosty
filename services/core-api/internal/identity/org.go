@@ -60,6 +60,11 @@ type OrgSession struct {
 	UserID           string
 	AAL              int
 	ExpiresAt        time.Time
+	// AuthAt is when the session's second factor was proved, on this
+	// server's clock (zero below aal 2). An aal 2 session is created only
+	// by a second-factor verification (stepUp), so it is the session's
+	// creation time; Authenticate measures its age on the database clock.
+	AuthAt time.Time
 	// MFAEnrolled is filled in where it was looked up (sign-in, step-up,
 	// the session route); it is not stored with the session.
 	MFAEnrolled bool
@@ -68,7 +73,7 @@ type OrgSession struct {
 // Principal is the session's principal: the organization comes from the
 // session, never from the request.
 func (s OrgSession) Principal() authz.Principal {
-	return authz.Principal{Realm: authz.RealmOrg, Kind: "org_user", ID: s.UserID, OrgID: s.OrganizationID, AAL: s.AAL}
+	return authz.Principal{Realm: authz.RealmOrg, Kind: "org_user", ID: s.UserID, OrgID: s.OrganizationID, AAL: s.AAL, AuthAt: s.AuthAt}
 }
 
 // OrgService authenticates organization accounts and manages their
@@ -248,6 +253,7 @@ func (s *OrgService) Authenticate(ctx context.Context, token string) (OrgSession
 		return OrgSession{}, ErrUnauthenticated
 	}
 	var ses OrgSession
+	var authAgeMs *int64
 	err := s.cp.QueryRow(ctx, `
 		UPDATE org_sessions AS s
 		   SET last_seen_at = now(),
@@ -259,14 +265,18 @@ func (s *OrgService) Authenticate(ctx context.Context, token string) (OrgSession
 		   AND s.revoked_at IS NULL
 		   AND s.idle_expires_at > now()
 		   AND s.expires_at > now()
-		RETURNING s.id::text, s.organization_id::text, o.slug, s.user_id::text, s.aal, s.expires_at`,
+		RETURNING s.id::text, s.organization_id::text, o.slug, s.user_id::text, s.aal, s.expires_at,
+		          CASE WHEN s.aal = 2 THEN (extract(epoch FROM now() - s.created_at) * 1000)::bigint END`,
 		hashToken(token), s.opts.IdleTimeout.Seconds()).
-		Scan(&ses.ID, &ses.OrganizationID, &ses.OrganizationSlug, &ses.UserID, &ses.AAL, &ses.ExpiresAt)
+		Scan(&ses.ID, &ses.OrganizationID, &ses.OrganizationSlug, &ses.UserID, &ses.AAL, &ses.ExpiresAt, &authAgeMs)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return OrgSession{}, ErrUnauthenticated
 	}
 	if err != nil {
 		return OrgSession{}, fmt.Errorf("identity: authenticate: %w", err)
+	}
+	if authAgeMs != nil {
+		ses.AuthAt = time.Now().Add(-time.Duration(*authAgeMs) * time.Millisecond)
 	}
 	return ses, nil
 }

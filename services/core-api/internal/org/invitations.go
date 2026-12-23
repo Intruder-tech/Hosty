@@ -45,28 +45,31 @@ func mayGrant(p authz.Principal, role string) bool {
 	return false
 }
 
-// decideGrant authorizes action on res for an invitation granting
-// role. A refusal is logged and recorded in the organization's chain.
-func (s *Service) decideGrant(ctx context.Context, p authz.Principal, action authz.Action, res authz.Resource, role string) (bool, error) {
+// decideGrant authorizes action on res for a grant of role (an empty role
+// skips the ceiling). A refusal is logged and recorded in the
+// organization's chain; its reason picks the response (authz.WriteDenied).
+// The ceiling is checked before freshness, so nobody is asked to verify
+// again for a role they could not grant anyway.
+func (s *Service) decideGrant(ctx context.Context, p authz.Principal, action authz.Action, res authz.Resource, role string) (authz.Reason, error) {
 	d, err := s.az.Authorize(ctx, p, action, res)
 	if err != nil {
-		return false, err
+		return "", err
 	}
-	reason := string(d.Reason)
-	if d.Allow && !mayGrant(p, role) {
+	reason := d.Reason
+	if (d.Allow || d.Reason == authz.StaleAuthentication) && role != "" && !mayGrant(p, role) {
 		d.Allow, reason = false, "role_ceiling"
 	}
 	if d.Allow {
-		return true, nil
+		return authz.Allowed, nil
 	}
-	s.logger.InfoContext(ctx, "authz denied", "action", string(action), "reason", reason,
+	s.logger.InfoContext(ctx, "authz denied", "action", string(action), "reason", string(reason),
 		"principal_id", p.ID, "org_id", p.OrgID, "resource_type", res.Type, "resource_id", res.ID)
 	_ = tenantDenials{s}.Record(ctx, audit.Entry{
 		ActorType: p.Kind, ActorID: p.ID, Action: "authz.access.denied", Outcome: audit.Denied,
 		TargetType: res.Type, TargetID: res.ID,
-		Details: map[string]string{"action": string(action), "reason": reason, "org_id": p.OrgID, "role": role},
+		Details: map[string]string{"action": string(action), "reason": string(reason), "org_id": p.OrgID, "role": role},
 	})
-	return false, nil
+	return reason, nil
 }
 
 type issuedResponse struct {
@@ -88,13 +91,13 @@ func (s *Service) createInvitation(w http.ResponseWriter, r *http.Request) {
 		writeInvitationError(w, r, err)
 		return
 	}
-	ok, err := s.decideGrant(ctx, p, authz.OrgInvitationsCreate, invitationResource(p.OrgID, "", &req.BranchID, &req.DepartmentID), req.Role)
+	reason, err := s.decideGrant(ctx, p, authz.OrgInvitationsCreate, invitationResource(p.OrgID, "", &req.BranchID, &req.DepartmentID), req.Role)
 	if err != nil {
 		httpserver.WriteProblem(w, r, http.StatusServiceUnavailable, "")
 		return
 	}
-	if !ok {
-		httpserver.WriteProblem(w, r, http.StatusForbidden, "forbidden")
+	if reason != authz.Allowed {
+		authz.WriteDenied(w, r, reason)
 		return
 	}
 	var inv invitation.Issued
@@ -206,11 +209,12 @@ func (s *Service) revokeInvitation(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, errDenied):
 		// Decided again after the transaction ended, which records the
 		// refusal on its own connection.
-		if _, derr := s.decideGrant(ctx, p, authz.OrgInvitationsRevoke, res, v.Role); derr != nil {
+		reason, derr := s.decideGrant(ctx, p, authz.OrgInvitationsRevoke, res, v.Role)
+		if derr != nil {
 			httpserver.WriteProblem(w, r, http.StatusServiceUnavailable, "")
 			return
 		}
-		httpserver.WriteProblem(w, r, http.StatusForbidden, "forbidden")
+		authz.WriteDenied(w, r, reason)
 	case errors.Is(err, pgx.ErrNoRows):
 		httpserver.WriteProblem(w, r, http.StatusNotFound, "invitation not found")
 	case errors.Is(err, errNotPending):

@@ -2,7 +2,7 @@
 
 Single-page progress tracker. **Updated at the end of every logical unit and every phase** as a mandatory step of the development loop (see `CLAUDE.md` → "Progress tracking"). Detailed per-capability status: `docs/IMPLEMENTATION_STATUS.md`.
 
-Last updated: 2026-12-24 · Current phase: **Phase 2 (Administration)** · Next: **unit 2.6b (custom roles bounded by the catalog)**
+Last updated: 2026-12-24 · Current phase: **Phase 2 (Administration)** · Next: **unit 2.7b (recent second factor for privileged platform actions)**
 
 ## Phase overview
 
@@ -38,8 +38,9 @@ Phase 2 units (provisional, from `docs/ROADMAP.md`; refined as each starts):
 | 2.4b | Invitations by organization members, revocation, listing | Complete (pushed) |
 | 2.5 | Tenant audit chain (done before 2.2c) | Complete (pushed) |
 | 2.6a | Member administration (roles, disable/enable, MFA reset) | Complete (pushed) |
-| 2.6b | Custom roles bounded by the catalog | Next |
-| 2.7 | Step-up for privileged actions | Not started |
+| 2.6b | Custom roles bounded by the catalog | Deferred (needs module actions) |
+| 2.7a | Recent second factor for privileged organization actions | Complete (pushed) |
+| 2.7b | Recent second factor for privileged platform actions | Next |
 | 2.8 | Organization suspension and reactivation | Not started |
 | 2.9 | Break-glass access | Not started |
 | 2.10 | Generated TypeScript client | Not started |
@@ -330,3 +331,10 @@ Resolved: D-4 identity built in-house on vetted libraries (owner, 2026-12-22; AD
 - Verified: 2 integration tests, policy test, full suite, mutation testing 16/18 killed (2 survivors are redundant by design), govulncheck clean.
 - Follow-up: CI run 51435625114 passed the core-api and docs jobs, but the compose-stack job failed. After the Valkey restart, a stale connection returned EOF once more and a sign-in failed closed (503) in the lockout step. A failed-closed attempt is not counted, so the step now retries it. Not a product defect.
 - Follow-up: CI run 51436458565 failed in `TestLoginLockoutIsSharedAcrossInstances`. Under `-race`, with test packages in parallel, one Valkey round trip took longer than the limiter's 250 ms call timeout. The shared-store tests now use a 5 s timeout through `Limiter.WithCallTimeout`; servers keep 250 ms. Not a product defect.
+
+### 2026-12-24 — Unit 2.7a Recent second factor for privileged organization actions
+
+- Unit 2.6b (custom roles) is deferred: today's organization catalog has only reads and administrative actions, and a custom role cannot carry an administrative action safely, because the role ceiling cannot rank it. Custom roles become useful once business modules add actions.
+- Unit 2.7 is split: 2.7a covers the organization realm, 2.7b the platform realm.
+- Inviting people and administering members now need a second factor proved within the last 15 minutes. Without one, the response tells the client to verify again; verifying replaces the session, and the request then succeeds.
+- Verified: unit and integration tests, full suite, mutation testing 12/13 killed (1 equivalent), govulncheck clean.

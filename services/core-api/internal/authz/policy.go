@@ -103,10 +103,10 @@ func DefaultPolicy() Policy {
 			{Name: OrgBranchesRead, MinAAL: 2, Description: "View branches"},
 			{Name: OrgDepartmentsRead, MinAAL: 2, Description: "View departments"},
 			{Name: OrgMembersRead, MinAAL: 2, Description: "View members and their roles"},
-			{Name: OrgInvitationsCreate, MinAAL: 2, Description: "Invite people to the organization"},
+			{Name: OrgInvitationsCreate, MinAAL: 2, RecentAuth: true, Description: "Invite people to the organization"},
 			{Name: OrgInvitationsRead, MinAAL: 2, Description: "View invitations"},
 			{Name: OrgInvitationsRevoke, MinAAL: 2, Description: "Revoke pending invitations"},
-			{Name: OrgMembersManage, MinAAL: 2, Description: "Change members' roles, disable or enable accounts, reset second factors"},
+			{Name: OrgMembersManage, MinAAL: 2, RecentAuth: true, Description: "Change members' roles, disable or enable accounts, reset second factors"},
 		},
 		Roles: []Role{
 			{Name: RolePlatformAdmin, Realm: RealmPlatform, Grants: []Grant{

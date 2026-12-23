@@ -3,9 +3,12 @@ package authz
 import (
 	"context"
 	"math/rand/v2"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 // testPolicy covers both realms, conditions and an AAL 1 action.
@@ -379,7 +382,7 @@ func TestOrgInvitationPolicy(t *testing.T) {
 		RoleOrgCustomer:          nil,
 	}
 	for role, allowed := range want {
-		p := Principal{Realm: RealmOrg, ID: "u1", OrgID: org, AAL: 2, Roles: []string{role}, Attrs: scopes[role]}
+		p := Principal{Realm: RealmOrg, ID: "u1", OrgID: org, AAL: 2, AuthAt: time.Now(), Roles: []string{role}, Attrs: scopes[role]}
 		for _, a := range []Action{OrgInvitationsCreate, OrgInvitationsRead, OrgInvitationsRevoke, OrgMembersManage} {
 			for name, res := range invs {
 				w := slices.Contains(allowed, name)
@@ -404,5 +407,55 @@ func TestOrgInvitationPolicy(t *testing.T) {
 				t.Errorf("OrgRoleCeiling(%s, %q) = %v", holder, r, got)
 			}
 		}
+	}
+}
+
+func TestRecentAuth(t *testing.T) {
+	e := mustEvaluator(t, DefaultPolicy())
+	res := Resource{Type: "member", ID: "m1", OrgID: "o1"}
+	at := func(age time.Duration) Principal {
+		p := Principal{Realm: RealmOrg, ID: "u1", OrgID: "o1", AAL: 2, Roles: []string{RoleOrgAdmin}}
+		if age >= 0 {
+			p.AuthAt = time.Now().Add(-age)
+		}
+		return p
+	}
+	for _, c := range []struct {
+		name   string
+		p      Principal
+		action Action
+		want   Reason
+	}{
+		{"fresh", at(time.Minute), OrgMembersManage, Allowed},
+		{"just inside the window", at(RecentAuthWindow - 5*time.Second), OrgMembersManage, Allowed},
+		{"stale", at(RecentAuthWindow + 5*time.Second), OrgMembersManage, StaleAuthentication},
+		{"unknown", at(-1), OrgMembersManage, StaleAuthentication},
+		{"stale invitation", at(time.Hour), OrgInvitationsCreate, StaleAuthentication},
+		{"stale but not privileged", at(time.Hour), OrgMembersRead, Allowed},
+		{"unknown but not privileged", at(-1), OrgInvitationsRevoke, Allowed},
+	} {
+		if d := e.decide(c.p, c.action, res); d.Reason != c.want || d.Allow != (c.want == Allowed) {
+			t.Errorf("%s: %+v, want %s", c.name, d, c.want)
+		}
+	}
+	// Without a grant the refusal is the grant's, not freshness: nobody
+	// is asked to verify for something they could not do anyway.
+	p := at(-1)
+	p.Roles = []string{RoleOrgEmployee}
+	if d := e.decide(p, OrgMembersManage, res); d.Reason != NoGrant {
+		t.Errorf("employee: %+v", d)
+	}
+	if _, err := NewEvaluator(Policy{Actions: []ActionSpec{{Name: "org.x.y", MinAAL: 1, RecentAuth: true, Description: "x"}}}); err == nil {
+		t.Error("RecentAuth with MinAAL 1 accepted")
+	}
+	rec := httptest.NewRecorder()
+	WriteDenied(rec, httptest.NewRequest(http.MethodGet, "/", nil), StaleAuthentication)
+	if rec.Code != 403 || !strings.Contains(rec.Body.String(), RecentAuthRequired) {
+		t.Errorf("stale response: %d %s", rec.Code, rec.Body)
+	}
+	rec = httptest.NewRecorder()
+	WriteDenied(rec, httptest.NewRequest(http.MethodGet, "/", nil), NoGrant)
+	if rec.Code != 403 || strings.Contains(rec.Body.String(), RecentAuthRequired) {
+		t.Errorf("other response: %d %s", rec.Code, rec.Body)
 	}
 }
