@@ -43,14 +43,15 @@ MFA is mandatory: every privileged route requires an `aal` 2 session (`RequireMF
 - **Recovery codes:** 10 codes of 80 bits each, shown once. Only HMAC-SHA-256 hashes are stored, keyed by a second HKDF subkey and bound to the admin, so a database copy alone cannot be used to test guesses. Each code works once (a trigger forbids restoring a used or revoked code). Regenerating codes requires an `aal` 2 session plus a current TOTP code.
 - **Enrollment:** possible only while no authenticator is confirmed. A confirmed secret cannot be replaced through the API or by the runtime role (trigger). A lost authenticator is handled by `core-api admin reset-mfa` (schema owner), which deletes the factors and revokes all sessions.
 - **Least privilege:** the runtime role cannot delete factors, replace a confirmed secret, rewind the replay marker, rewrite or restore recovery codes, or raise a session's `aal` (tested).
-- **Known gap (trust on first use):** whoever holds the password before the admin enrolls can enroll their own authenticator. Mitigation: create an admin only when they are ready to enroll immediately, and check enrollment with `GET /session` (`mfa_enrolled`). Passkeys (unit 1.4b) and the audit log (unit 1.6) will narrow this.
+- **Known gap (trust on first use):** whoever holds the password before the admin enrolls can enroll their own authenticator. Mitigation: create an admin only when they are ready to enroll immediately, and check enrollment with `GET /session` (`mfa_enrolled`). The audit log (unit 1.6) will make such an enrollment visible.
+- **Passkeys (unit 1.4b):** WebAuthn via `github.com/go-webauthn/webauthn` (ADR-019) as a phishing-resistant alternative second factor; the password is still required. The relying party is `CORE_API_WEBAUTHN_RP_ID` with the exact origins in `CORE_API_WEBAUTHN_ORIGINS`. Config validation requires https origins on the RP ID's domain (http only for `localhost` in `local`/`ci`), and passkeys stay off when unset. Every ceremony requires user verification (PIN or biometric) and asks for no attestation. Registration needs an `aal` 2 session plus a current TOTP code, so a stolen session alone cannot add a persistent factor. TOTP therefore stays the base factor, and the trust-on-first-use gap above is unchanged. Challenges live server-side, bound to the session, for 5 minutes and are consumed by the first answer. The credential id, public key and backup-eligibility flag are immutable columns; the rewritable record (signature counter, flags) never overrides them, so the runtime role cannot swap in its own key (tested). A signature counter that does not advance is treated as a possible clone: the assertion is refused and logged as a warning. At most 10 active passkeys per admin; revocation is soft and permanent (trigger). `admin reset-mfa` also deletes passkeys. Failure reasons are logged (truncated) for diagnosis; clients get only `passkey verification failed`.
 
 ## Required controls (implementation phase)
 
 | Control | Phase |
 |---------|-------|
 | Password hashing (Argon2id), session lifecycle, revocation | 1 (done, unit 1.3) |
-| Mandatory MFA for privileged identities (TOTP first, passkeys/WebAuthn) | 1 (TOTP done, unit 1.4a; passkeys unit 1.4b) |
+| Mandatory MFA for privileged identities (TOTP first, passkeys/WebAuthn) | 1 (done: TOTP unit 1.4a, passkeys unit 1.4b) |
 | RBAC + ABAC, resource-level checks, default deny | 1 |
 | Scoped API tokens, short-lived service credentials | 1 |
 | Tenant-scoped DB credentials via secret store | 1 |

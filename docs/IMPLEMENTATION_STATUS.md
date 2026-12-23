@@ -27,7 +27,7 @@ Legend: **Not started** · **In progress** · **Implemented** (code exists, not 
 | 1.2 PostgreSQL + control-plane migrations | Validated | 15 integration tests (Windows + Linux race); live stack from empty volume; readiness flips with DB state |
 | 1.3 Platform-admin authentication + sessions | Validated | 10 identity integration tests (Windows + Linux race); mutation check; live-stack login/logout/revocation; CI run 51129032741 green |
 | 1.4a MFA: TOTP, recovery codes, mandatory step-up | Validated | 7 TOTP/crypto unit tests (RFC 4226/6238 vectors) and 9 MFA integration tests (Windows + Linux race); 4 mutants killed; live-stack enrollment/verify/replay/recovery/reset with no secrets in logs |
-| 1.4b Passkeys (WebAuthn) | Not started | — |
+| 1.4b Passkeys (WebAuthn) | Validated | 4 unit tests, config validation test and 10 passkey integration tests with a software authenticator (Windows + Linux race); 11 mutants killed; live-stack registration/assertion/clone/revocation with an independent stdlib client; govulncheck clean |
 
 ## Platform capabilities
 
@@ -39,7 +39,7 @@ Legend: **Not started** · **In progress** · **Implemented** (code exists, not 
 | Control-plane DB, roles, pool, migrations | Validated (unit 1.2) |
 | Authentication (platform admins: Argon2id, sessions, revocation, throttling) | Validated (unit 1.3) |
 | MFA: TOTP + recovery codes, mandatory for platform admins | Validated (unit 1.4a) |
-| Passkeys (WebAuthn) | Not started (unit 1.4b) |
+| Passkeys (WebAuthn) as second factor for platform admins | Validated (unit 1.4b) |
 | Authorization engine | Not started |
 | Tenant provisioning and routing | Not started |
 | Audit log | Not started |

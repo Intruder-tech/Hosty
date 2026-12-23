@@ -41,7 +41,7 @@ Status: **Initial** (Phase 0). Method: trust boundaries + STRIDE. Revisit at the
 | Information disclosure | Cross-tenant leakage (DB, cache, vector, logs) | Per-tenant DB, tenant-prefixed keys, scoped retrieval, log redaction |
 | Denial of service | AI cost exhaustion, message floods | Multi-dimensional limits, budgets, circuit breakers |
 | Elevation of privilege | Org admin → platform; AI employee self-escalation | Separate realm; permissions immutable by AI; default deny |
-| Spoofing (platform admin) | Stolen admin password | Mandatory TOTP (unit 1.4a): password-only sessions reach only MFA routes; lockout after 10 failures; replay rejected. Residual: trust on first use before enrollment (see `SECURITY.md`) |
+| Spoofing (platform admin) | Stolen admin password | Mandatory TOTP (unit 1.4a): password-only sessions reach only MFA routes; lockout after 10 failures; replay rejected. Passkeys (unit 1.4b) add a phishing-resistant option bound to the configured origins. Residual: trust on first use before enrollment (see `SECURITY.md`) |
 
 ## Healthcare-specific risks
 

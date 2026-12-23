@@ -99,8 +99,8 @@ type Beginner interface {
 	Begin(ctx context.Context) (pgx.Tx, error)
 }
 
-// ResetAdminMFA removes the admin's authenticator and recovery codes and
-// revokes every session, so the admin must sign in and enroll again. Use it
+// ResetAdminMFA removes the admin's authenticator, recovery codes and
+// passkeys and revokes every session, so the admin must sign in and enroll again. Use it
 // when an authenticator is lost; verify the admin's identity out of band first.
 func ResetAdminMFA(ctx context.Context, db Beginner, email string) error {
 	return pgx.BeginFunc(ctx, db, func(tx pgx.Tx) error {
@@ -115,6 +115,7 @@ func ResetAdminMFA(ctx context.Context, db Beginner, email string) error {
 		for _, stmt := range []string{
 			`DELETE FROM platform_admin_totp WHERE admin_id = $1`,
 			`DELETE FROM platform_admin_recovery_codes WHERE admin_id = $1`,
+			`DELETE FROM platform_admin_passkeys WHERE admin_id = $1`,
 			`UPDATE platform_admin_sessions SET revoked_at = now() WHERE admin_id = $1 AND revoked_at IS NULL`,
 		} {
 			if _, err := tx.Exec(ctx, stmt, id); err != nil {

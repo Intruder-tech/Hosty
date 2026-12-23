@@ -97,6 +97,7 @@ func newEnv(t *testing.T) *env {
 	}
 	ids, err := NewService(ctx, pool, Options{
 		IdleTimeout: 30 * time.Minute, MaxAge: 12 * time.Hour, Argon2: testParams, MFAKey: mfaKey,
+		WebAuthnRPID: testRPID, WebAuthnOrigins: []string{testOrigin},
 	}, discard)
 	if err != nil {
 		t.Fatal(err)

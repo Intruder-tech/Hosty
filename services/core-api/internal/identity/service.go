@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/go-webauthn/webauthn/webauthn"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -52,6 +53,10 @@ type Options struct {
 	// MFAKey (MFAKeyLen bytes) seals TOTP secrets and keys recovery-code
 	// hashes. Required. Secret: never log it.
 	MFAKey []byte
+	// WebAuthnRPID and WebAuthnOrigins configure passkeys; an empty RP ID
+	// disables them.
+	WebAuthnRPID    string
+	WebAuthnOrigins []string
 }
 
 // Service authenticates platform administrators and manages their sessions.
@@ -62,6 +67,8 @@ type Service struct {
 	byIP      *FailureLimiter
 	byMFA     *FailureLimiter
 	keys      *mfaKeys
+	wa        *webauthn.WebAuthn // nil when passkeys are not configured
+	rpID      string
 	dummyHash string
 	opts      Options
 	logger    *slog.Logger
@@ -77,6 +84,10 @@ func NewService(ctx context.Context, pool *pgxpool.Pool, opts Options, logger *s
 	if err != nil {
 		return nil, err
 	}
+	wa, err := newWebAuthn(opts.WebAuthnRPID, opts.WebAuthnOrigins)
+	if err != nil {
+		return nil, fmt.Errorf("identity: webauthn config: %w", err)
+	}
 	h := NewHasher(opts.Argon2, hashConcurrency)
 	// Unknown or disabled accounts are verified against this hash so their
 	// response time matches that of a wrong password.
@@ -91,6 +102,8 @@ func NewService(ctx context.Context, pool *pgxpool.Pool, opts Options, logger *s
 		byIP:      NewFailureLimiter(ipFailures, loginWindow, limiterMaxKeys),
 		byMFA:     NewFailureLimiter(mfaFailures, loginWindow, limiterMaxKeys),
 		keys:      keys,
+		wa:        wa,
+		rpID:      opts.WebAuthnRPID,
 		dummyHash: dummy,
 		opts:      opts,
 		logger:    logger,
@@ -168,9 +181,6 @@ func (s *Service) Login(ctx context.Context, email, password string, ip netip.Ad
 		return "", Session{}, fmt.Errorf("identity: create session: %w", err)
 	}
 	ses.Email = admin.Email
-	if ses.MFAEnrolled, err = s.MFAEnrolled(ctx, admin.ID); err != nil {
-		return "", Session{}, err
-	}
 	s.byEmail.Reset(emailKey)
 	s.logger.InfoContext(ctx, "platform admin password accepted; MFA pending", "admin_id", admin.ID, "session_id", ses.ID)
 	return tok, ses, nil

@@ -22,7 +22,7 @@ Status: **Proposed**. Nothing provisioned. No production deployment without expl
 | `core-api-migrate` | core-api image, `migrate` command | One-shot job; runs migrations as `cp_migrator`; must exit 0 before `core-api` starts |
 | `core-api` | core-api image | Server as runtime role `cp_app` |
 
-First-time setup: create `infrastructure/docker/.env` from `infrastructure/docker/.env.example` with random values. For example, from WSL: `{ for k in POSTGRES_PASSWORD CP_MIGRATOR_PASSWORD CP_APP_PASSWORD; do echo "$k=$(openssl rand -hex 24)"; done; echo "MFA_ENCRYPTION_KEY=$(openssl rand -base64 32)"; } > infrastructure/docker/.env`. An existing file needs only the last line appended. `MFA_ENCRYPTION_KEY` is passed only to `core-api`, which refuses to start without it; changing it invalidates enrolled authenticators. The file is git-ignored. The bootstrap script runs only on an empty volume; after changing passwords, recreate the volume (`down -v`) — this deletes local data.
+First-time setup: create `infrastructure/docker/.env` from `infrastructure/docker/.env.example` with random values. For example, from WSL: `{ for k in POSTGRES_PASSWORD CP_MIGRATOR_PASSWORD CP_APP_PASSWORD; do echo "$k=$(openssl rand -hex 24)"; done; echo "MFA_ENCRYPTION_KEY=$(openssl rand -base64 32)"; } > infrastructure/docker/.env`. An existing file needs only the last line appended. `MFA_ENCRYPTION_KEY` is passed only to `core-api`, which refuses to start without it; changing it invalidates enrolled authenticators. Passkeys default to RP ID `localhost` and origin `http://localhost:3000` (the future local admin app); override with `WEBAUTHN_RP_ID` / `WEBAUTHN_ORIGINS` in `.env`. The file is git-ignored. The bootstrap script runs only on an empty volume; after changing passwords, recreate the volume (`down -v`) — this deletes local data.
 
 Integration tests use `CORE_API_TEST_DATABASE_URL` (a role able to create databases and roles). They create and drop throwaway `test_*` databases and `app_*` roles and are skipped when the variable is unset. CI uses an ephemeral trust-auth PostgreSQL service.
 
@@ -42,7 +42,7 @@ Manage platform admins (runs as the schema owner; the password is read from the 
 ```powershell
 wsl -d Ubuntu --cd . -- docker compose -f infrastructure/docker/compose.yaml run --rm -T core-api-migrate admin create -email ops@example.com
 # actions: create | set-password | disable | enable | reset-mfa  (all but create revoke the admin's sessions;
-# reset-mfa deletes the admin's authenticator and recovery codes so they enroll again at next login)
+# reset-mfa deletes the admin's authenticator, recovery codes and passkeys so they enroll again at next login)
 ```
 
 Race-enabled tests (needs cgo, so run in the Linux image):

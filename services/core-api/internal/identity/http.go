@@ -45,10 +45,16 @@ func (s *Service) Routes(r chi.Router) {
 			r.Post("/mfa/totp/enrollment/confirm", s.handleTOTPConfirm)
 			r.Post("/mfa/totp/verify", s.handleTOTPVerify)
 			r.Post("/mfa/recovery-codes/verify", s.handleRecoveryVerify)
+			r.Post("/mfa/passkeys/assertion", s.handlePasskeyAssertionBegin)
+			r.Post("/mfa/passkeys/assertion/finish", s.handlePasskeyAssertionFinish)
 			r.Group(func(r chi.Router) {
 				r.Use(requireAAL2)
 				r.Post("/logout-all", s.handleLogoutAll)
 				r.Post("/mfa/recovery-codes", s.handleRecoveryRegenerate)
+				r.Get("/mfa/passkeys", s.handlePasskeyList)
+				r.Post("/mfa/passkeys/registration", s.handlePasskeyRegistrationBegin)
+				r.Post("/mfa/passkeys/registration/finish", s.handlePasskeyRegistrationFinish)
+				r.Post("/mfa/passkeys/{id}/revoke", s.handlePasskeyRevoke)
 			})
 		})
 	})
@@ -131,9 +137,10 @@ type loginRequest struct {
 }
 
 type adminView struct {
-	ID          string `json:"id"`
-	Email       string `json:"email"`
-	MFAEnrolled bool   `json:"mfa_enrolled"`
+	ID              string `json:"id"`
+	Email           string `json:"email"`
+	MFAEnrolled     bool   `json:"mfa_enrolled"`
+	PasskeyEnrolled bool   `json:"passkey_enrolled"`
 }
 
 type sessionView struct {
@@ -150,7 +157,7 @@ type sessionResponse struct {
 
 func view(ses Session) sessionResponse {
 	return sessionResponse{
-		Admin:   adminView{ID: ses.AdminID, Email: ses.Email, MFAEnrolled: ses.MFAEnrolled},
+		Admin:   adminView{ID: ses.AdminID, Email: ses.Email, MFAEnrolled: ses.MFAEnrolled, PasskeyEnrolled: ses.PasskeyEnrolled},
 		Session: sessionView{ID: ses.ID, AAL: ses.AAL, MFARequired: ses.AAL < 2, ExpiresAt: ses.ExpiresAt.UTC()},
 	}
 }
@@ -181,8 +188,30 @@ func (s *Service) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	setSessionCookie(w, tok, ses)
+	setSessionCookie(w, tok, ses) // before enrich, so a lookup failure does not lose the token
+	if !s.enrich(w, r, &ses) {
+		return
+	}
 	writeJSON(w, http.StatusOK, view(ses))
+}
+
+// enrich fills the factor flags of a session view; it writes a 503 and
+// returns false on a lookup failure.
+func (s *Service) enrich(w http.ResponseWriter, r *http.Request, ses *Session) bool {
+	var err error
+	if ses.AAL >= 2 {
+		ses.MFAEnrolled = true
+	} else if ses.MFAEnrolled, err = s.MFAEnrolled(r.Context(), ses.AdminID); err != nil {
+		s.logger.ErrorContext(r.Context(), "mfa status lookup failed", "error", err.Error())
+		httpserver.WriteProblem(w, r, http.StatusServiceUnavailable, "")
+		return false
+	}
+	if ses.PasskeyEnrolled, err = s.PasskeyEnrolled(r.Context(), ses.AdminID); err != nil {
+		s.logger.ErrorContext(r.Context(), "passkey status lookup failed", "error", err.Error())
+		httpserver.WriteProblem(w, r, http.StatusServiceUnavailable, "")
+		return false
+	}
+	return true
 }
 
 func setSessionCookie(w http.ResponseWriter, tok string, ses Session) {
@@ -199,15 +228,8 @@ func setSessionCookie(w http.ResponseWriter, tok string, ses Session) {
 
 func (s *Service) handleSession(w http.ResponseWriter, r *http.Request) {
 	ses, _ := SessionFromContext(r.Context())
-	ses.MFAEnrolled = ses.AAL >= 2
-	if !ses.MFAEnrolled {
-		enrolled, err := s.MFAEnrolled(r.Context(), ses.AdminID)
-		if err != nil {
-			s.logger.ErrorContext(r.Context(), "mfa status lookup failed", "error", err.Error())
-			httpserver.WriteProblem(w, r, http.StatusServiceUnavailable, "")
-			return
-		}
-		ses.MFAEnrolled = enrolled
+	if !s.enrich(w, r, &ses) {
+		return
 	}
 	writeJSON(w, http.StatusOK, view(ses))
 }

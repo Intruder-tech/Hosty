@@ -48,6 +48,9 @@ func Run(ctx context.Context, cfg config.Config, logger *slog.Logger) error {
 		IdleTimeout: cfg.AdminSessionIdleTimeout,
 		MaxAge:      cfg.AdminSessionMaxAge,
 		MFAKey:      cfg.MFAEncryptionKey,
+
+		WebAuthnRPID:    cfg.WebAuthnRPID,
+		WebAuthnOrigins: cfg.WebAuthnOrigins,
 	}, logger)
 	if err != nil {
 		return err

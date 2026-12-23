@@ -61,7 +61,8 @@ type Session struct {
 	ExpiresAt time.Time
 	// MFAEnrolled is set by Login and the session endpoint; Authenticate
 	// leaves it false.
-	MFAEnrolled bool
+	MFAEnrolled     bool
+	PasskeyEnrolled bool
 }
 
 // store holds the runtime-role queries. Every statement here must be allowed

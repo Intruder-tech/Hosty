@@ -2,7 +2,7 @@
 
 Single-page progress tracker. **Updated at the end of every logical unit and every phase** as a mandatory step of the development loop (see `CLAUDE.md` → "Progress tracking"). Detailed per-capability status: `docs/IMPLEMENTATION_STATUS.md`.
 
-Last updated: 2026-12-23 · Current phase: **Phase 1 in progress** · Next: **unit 1.4b (passkeys / WebAuthn)**
+Last updated: 2026-12-23 · Current phase: **Phase 1 in progress** · Next: **unit 1.5 (authorization core, default deny)**
 
 ## Phase overview
 
@@ -32,8 +32,8 @@ Phase 1 units (from `docs/ROADMAP.md`):
 | 1.2 | PostgreSQL + control-plane migrations | Complete (pushed) |
 | 1.3 | Platform-admin authentication + sessions | Complete (pushed) |
 | 1.4a | MFA: TOTP + recovery codes, mandatory for platform admins | Complete (pushed) |
-| 1.4b | Passkeys (WebAuthn) | Next |
-| 1.5 | Authorization core (default deny) | Not started |
+| 1.4b | Passkeys (WebAuthn) | Complete (pushed) |
+| 1.5 | Authorization core (default deny) | Next |
 | 1.6 | Tamper-evident audit log | Not started |
 | 1.7 | Secret store integration | Not started |
 | 1.8 | Tenant provisioning | Not started |
@@ -107,3 +107,11 @@ Resolved: D-4 identity built in-house on vetted libraries (owner, 2026-12-22; AD
 - Verified: unit tests (RFC vectors, seal/open tampering, keyed hashes, config key validation, server refuses to start without the key) and 19 identity integration tests pass on Windows and with `-race` on Linux. Mutants that drop the aal 2 gate, the replay check, the lockout check or single use of recovery codes are each caught. Live Compose stack: migrate applied version 3; `aal` 1 `logout-all` `403`; enrollment, wrong code `401`, confirm `200` with 10 codes, pending token revoked; replayed code `401`; recovery code `200` (9 left) and its reuse `401`; `logout-all` at `aal` 2 `204`; DB holds a 49-byte ciphertext without the secret; `reset-mfa` revokes sessions and allows re-enrollment; no password, secret, code or token in logs. govulncheck clean.
 - Fixes during the loop: `TestRunFailsOnBusyPort` would have passed for the wrong reason (missing MFA key) and now asserts the listen error; added the recovery-code trigger after finding that the runtime role could clear `used_at`. Added the missing unit 1.3 row to `docs/IMPLEMENTATION_STATUS.md`.
 - Local environment: appended `MFA_ENCRYPTION_KEY` to the git-ignored `infrastructure/docker/.env`. The e2e runs left disabled `e2e-*@hosty.example` admins in the local dev database only.
+
+### 2026-12-23 — Unit 1.4b
+
+- Added `github.com/go-webauthn/webauthn` v0.18.2 (ADR-019: vetted library for WebAuthn); govulncheck clean including its dependencies.
+- Migration `00004`: `platform_admin_webauthn_users` (random user handle per admin and RP), `platform_admin_passkeys` (credential id, COSE public key and backup flag as immutable columns; rewritable jsonb record; soft revocation guarded by a trigger) and `platform_admin_webauthn_ceremonies` (server-side challenge state per session, consumed once). The runtime role gets no DELETE on passkeys.
+- `internal/identity`: passkeys as a phishing-resistant second factor, optional via `CORE_API_WEBAUTHN_RP_ID` and `CORE_API_WEBAUTHN_ORIGINS` (validated: https origins on the RP domain; http only for localhost in local/ci). Registration needs `aal` 2 plus a current TOTP code; assertion steps an `aal` 1 session up to `aal` 2 like TOTP. User verification required, attestation `none`, 5-minute single-use challenges, clone detection by signature counter, at most 10 passkeys, list and revoke. `admin reset-mfa` also deletes passkeys. Compose sets local defaults (`localhost`, `http://localhost:3000`).
+- Verified: unit tests and 10 passkey integration tests (software ES256 authenticator) pass on Windows and with `-race` on Linux; 79 tests in total, none skipped. Mutants that drop the TOTP step-up, clone check, user-verification requirement (registration and login), passkey limit, single-use and expiry of ceremonies, the admin scope of revocation, duplicate-credential detection, counter write-back or the immutable-column override are each caught. Two survivors were reviewed: the concurrent-revocation guard is reachable only in a race, and the revoke route's `aal` 2 group is backed by the service check. Live Compose stack with an independent stdlib client (hand-encoded CBOR): migrate applied version 4. Results: wrong TOTP `401`; registration `201`; foreign origin `401`; assertion `200` at `aal` 2 with the pending token revoked; stale counter `401`; revoke at `aal` 1 `403`, at `aal` 2 `204`; assertion after revoke `409`; `reset-mfa` removed the passkey; no password in logs.
+- Fixes during the loop: the step-up cookie is now set before the factor-status lookup, so a lookup failure cannot lose the rotated token. Ceremonies cascade on session deletion. Logged library diagnostics are truncated to 256 bytes, because they can echo client-supplied values.

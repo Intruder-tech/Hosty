@@ -136,6 +136,39 @@ func TestMFAKey(t *testing.T) {
 	}
 }
 
+func TestWebAuthnConfig(t *testing.T) {
+	cfg, err := Load(env(map[string]string{
+		"CORE_API_WEBAUTHN_RP_ID":   "Example.com",
+		"CORE_API_WEBAUTHN_ORIGINS": "https://admin.example.com, https://example.com",
+	}))
+	if err != nil || cfg.WebAuthnRPID != "example.com" || len(cfg.WebAuthnOrigins) != 2 {
+		t.Fatalf("valid config: %v %+v", err, cfg.WebAuthnOrigins)
+	}
+	if cfg, err := Load(env(nil)); err != nil || cfg.WebAuthnRPID != "" {
+		t.Fatalf("passkeys must be optional: %v", err)
+	}
+	if _, err := Load(env(map[string]string{
+		"CORE_API_WEBAUTHN_RP_ID": "localhost", "CORE_API_WEBAUTHN_ORIGINS": "http://localhost:3000",
+	})); err != nil {
+		t.Fatalf("http localhost in local: %v", err)
+	}
+	for name, m := range map[string]map[string]string{
+		"origins without rp id": {"CORE_API_WEBAUTHN_ORIGINS": "https://example.com"},
+		"rp id without origins": {"CORE_API_WEBAUTHN_RP_ID": "example.com"},
+		"rp id with scheme":     {"CORE_API_WEBAUTHN_RP_ID": "https://example.com", "CORE_API_WEBAUTHN_ORIGINS": "https://example.com"},
+		"foreign origin":        {"CORE_API_WEBAUTHN_RP_ID": "example.com", "CORE_API_WEBAUTHN_ORIGINS": "https://evilexample.com"},
+		"plain http":            {"CORE_API_WEBAUTHN_RP_ID": "example.com", "CORE_API_WEBAUTHN_ORIGINS": "http://admin.example.com"},
+		"origin with path":      {"CORE_API_WEBAUTHN_RP_ID": "example.com", "CORE_API_WEBAUTHN_ORIGINS": "https://example.com/admin"},
+		"localhost in prod": {"CORE_API_ENV": "production", "CORE_API_LOG_LEVEL": "info",
+			"CORE_API_CONTROL_PLANE_DATABASE_URL": "postgres://a:b@db/x?sslmode=verify-full",
+			"CORE_API_WEBAUTHN_RP_ID":             "localhost", "CORE_API_WEBAUTHN_ORIGINS": "http://localhost:3000"},
+	} {
+		if _, err := Load(env(m)); err == nil || !strings.Contains(err.Error(), "WEBAUTHN") {
+			t.Errorf("%s: want WEBAUTHN error, got %v", name, err)
+		}
+	}
+}
+
 func TestLoadReportsAllErrors(t *testing.T) {
 	_, err := Load(env(map[string]string{"CORE_API_ENV": "x", "CORE_API_LOG_LEVEL": "y"}))
 	if err == nil || !strings.Contains(err.Error(), "CORE_API_ENV") || !strings.Contains(err.Error(), "CORE_API_LOG_LEVEL") {

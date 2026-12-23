@@ -56,6 +56,13 @@ type Config struct {
 	// and keys recovery-code hashes. Required by the server, not by the
 	// migrate and admin commands. Secret: never log it.
 	MFAEncryptionKey []byte
+
+	// WebAuthnRPID is the passkey relying-party id (the admin app's domain,
+	// e.g. admin.example.com); empty disables passkeys. WebAuthnOrigins are
+	// the exact origins the admin app is served from; each must be on the RP
+	// ID's domain and use https (http only for localhost in local and ci).
+	WebAuthnRPID    string
+	WebAuthnOrigins []string
 }
 
 // mfaKeyLen is the decoded length of CORE_API_MFA_ENCRYPTION_KEY.
@@ -120,6 +127,17 @@ func Load(lookup LookupFunc) (Config, error) {
 			cfg.MFAEncryptionKey = key
 		}
 	}
+	cfg.WebAuthnRPID = strings.ToLower(p.str("WEBAUTHN_RP_ID", ""))
+	if v := p.str("WEBAUTHN_ORIGINS", ""); v != "" {
+		for _, o := range strings.Split(v, ",") {
+			if o = strings.TrimSpace(o); o != "" {
+				cfg.WebAuthnOrigins = append(cfg.WebAuthnOrigins, o)
+			}
+		}
+	}
+	if msg := validateWebAuthn(cfg.WebAuthnRPID, cfg.WebAuthnOrigins, cfg.Env); msg != "" {
+		p.fail("WEBAUTHN_ORIGINS", msg)
+	}
 	if cfg.AdminSessionMaxAge < cfg.AdminSessionIdleTimeout || cfg.AdminSessionMaxAge > 24*time.Hour {
 		p.fail("ADMIN_SESSION_MAX_AGE", "must be at least the idle timeout and at most 24h")
 	}
@@ -170,6 +188,39 @@ func validateDatabaseURL(raw string, env Environment) string {
 		case "verify-full", "verify-ca":
 		default:
 			return "sslmode=verify-full (or verify-ca) is required outside local and ci"
+		}
+	}
+	return ""
+}
+
+// validateWebAuthn checks the relying-party settings. Browsers only accept
+// an RP ID that is the origin's host or a parent domain of it.
+func validateWebAuthn(rpID string, origins []string, env Environment) string {
+	if rpID == "" {
+		if len(origins) > 0 {
+			return "requires CORE_API_WEBAUTHN_RP_ID"
+		}
+		return ""
+	}
+	if len(rpID) > 253 || strings.HasPrefix(rpID, ".") || strings.HasSuffix(rpID, ".") ||
+		strings.Trim(rpID, "abcdefghijklmnopqrstuvwxyz0123456789-.") != "" {
+		return "CORE_API_WEBAUTHN_RP_ID must be a bare domain name such as admin.example.com"
+	}
+	if len(origins) == 0 {
+		return "at least one origin is required when CORE_API_WEBAUTHN_RP_ID is set"
+	}
+	for _, o := range origins {
+		u, err := url.Parse(o)
+		if err != nil || u.Host == "" || u.User != nil || (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.Fragment != "" {
+			return fmt.Sprintf("%q must be a bare origin such as https://admin.example.com", o)
+		}
+		host := strings.ToLower(u.Hostname())
+		if host != rpID && !strings.HasSuffix(host, "."+rpID) {
+			return fmt.Sprintf("%q is not on the domain of CORE_API_WEBAUTHN_RP_ID", o)
+		}
+		local := (env == EnvLocal || env == EnvCI) && host == "localhost"
+		if u.Scheme != "https" && !(u.Scheme == "http" && local) {
+			return fmt.Sprintf("%q must use https (http is allowed only for localhost in local and ci)", o)
 		}
 	}
 	return ""

@@ -58,6 +58,9 @@ services:
     environment:
       <<: *core-api-env
       CORE_API_MFA_ENCRYPTION_KEY: ${MFA_ENCRYPTION_KEY:?set in .env}
+      # Passkeys for the local admin app (apps/platform-admin on :3000).
+      CORE_API_WEBAUTHN_RP_ID: ${WEBAUTHN_RP_ID:-localhost}
+      CORE_API_WEBAUTHN_ORIGINS: ${WEBAUTHN_ORIGINS:-http://localhost:3000}
     ports:
       - "127.0.0.1:8080:8080"
     <<: *hardening

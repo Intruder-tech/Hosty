@@ -76,7 +76,14 @@ func (s *Service) handleStepUp(w http.ResponseWriter, r *http.Request, verify st
 		s.writeMFAError(w, r, err)
 		return
 	}
-	setSessionCookie(w, res.Token, res.Session)
+	s.writeStepUp(w, r, res)
+}
+
+func (s *Service) writeStepUp(w http.ResponseWriter, r *http.Request, res MFAResult) {
+	setSessionCookie(w, res.Token, res.Session) // the old token is already revoked
+	if !s.enrich(w, r, &res.Session) {
+		return
+	}
 	writeJSON(w, http.StatusOK, mfaResponse{
 		sessionResponse:        view(res.Session),
 		RecoveryCodes:          res.RecoveryCodes,
@@ -103,6 +110,9 @@ func (s *Service) handleRecoveryRegenerate(w http.ResponseWriter, r *http.Reques
 // writeMFAError maps service errors. A wrong code leaves the session valid,
 // so it is reported as 401 without clearing the cookie.
 func (s *Service) writeMFAError(w http.ResponseWriter, r *http.Request, err error) {
+	if writePasskeyError(w, r, err) {
+		return
+	}
 	switch {
 	case errors.Is(err, ErrThrottled):
 		w.Header().Set("Retry-After", "900")
