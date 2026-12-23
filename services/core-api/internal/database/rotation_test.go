@@ -66,7 +66,7 @@ func TestPasswordRotation(t *testing.T) {
 	}
 	if conn, err := pgx.Connect(ctx, testdb.WithUser(t, dbURL, role, pw1)); err == nil {
 		_ = conn.Close(ctx)
-		t.Fatal("old password still accepted")
+		t.Fatal("old password still accepted (the test server must use password authentication, not trust)")
 	} else if pe, ok := errors.AsType[*pgconn.PgError](err); !ok || pe.Code != "28P01" {
 		t.Fatalf("old password: %v", err)
 	}
