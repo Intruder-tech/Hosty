@@ -41,14 +41,16 @@ type Service struct {
 	tenants       Tenants
 	az            authz.Lister
 	enf           *authz.Enforcer
+	sessions      Sessions
 	invitationTTL time.Duration
 	logger        *slog.Logger
 }
 
 // New returns a Service. Denied requests are recorded in the
-// organization's own audit chain.
-func New(tenants Tenants, az authz.Lister, logger *slog.Logger) *Service {
-	s := &Service{tenants: tenants, az: az, invitationTTL: invitation.DefaultTTL, logger: logger}
+// organization's own audit chain; sessions ends a member's sessions when
+// they are disabled or their second factor is reset.
+func New(tenants Tenants, az authz.Lister, sessions Sessions, logger *slog.Logger) *Service {
+	s := &Service{tenants: tenants, az: az, sessions: sessions, invitationTTL: invitation.DefaultTTL, logger: logger}
 	s.enf = authz.NewEnforcer(az, Principal, logger).RecordDenials(tenantDenials{s})
 	return s
 }
@@ -132,6 +134,10 @@ func (s *Service) Routes(r chi.Router, authn func(http.Handler) http.Handler) {
 		r.Get("/org/v1/invitations", s.list(authz.OrgInvitationsRead, "invitations", listInvitations))
 		r.With(identity.CSRFGuard).Post("/org/v1/invitations", s.createInvitation)
 		r.With(identity.CSRFGuard).Post("/org/v1/invitations/{id}/revoke", s.revokeInvitation)
+		r.With(identity.CSRFGuard).Post("/org/v1/members/{id}/role", s.changeRole)
+		r.With(identity.CSRFGuard).Post("/org/v1/members/{id}/disable", s.setStatus("disabled", "identity.member.disabled"))
+		r.With(identity.CSRFGuard).Post("/org/v1/members/{id}/enable", s.setStatus("active", "identity.member.enabled"))
+		r.With(identity.CSRFGuard).Post("/org/v1/members/{id}/mfa-reset", s.resetMFA)
 	})
 }
 

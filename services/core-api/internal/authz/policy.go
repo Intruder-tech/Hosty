@@ -28,6 +28,11 @@ const (
 	OrgInvitationsCreate Action = "org.invitations.create"
 	OrgInvitationsRead   Action = "org.invitations.read"
 	OrgInvitationsRevoke Action = "org.invitations.revoke"
+	// OrgMembersManage changes a member's role and scope, disables and
+	// enables the account and resets its second factor (unit 2.6a). The
+	// resource is the member with its current scope (and, for a role
+	// change, the new scope too); OrgRoleCeiling also applies.
+	OrgMembersManage Action = "org.members.manage"
 )
 
 // RolePlatformAdmin is held by every platform administrator until finer
@@ -101,6 +106,7 @@ func DefaultPolicy() Policy {
 			{Name: OrgInvitationsCreate, MinAAL: 2, Description: "Invite people to the organization"},
 			{Name: OrgInvitationsRead, MinAAL: 2, Description: "View invitations"},
 			{Name: OrgInvitationsRevoke, MinAAL: 2, Description: "Revoke pending invitations"},
+			{Name: OrgMembersManage, MinAAL: 2, Description: "Change members' roles, disable or enable accounts, reset second factors"},
 		},
 		Roles: []Role{
 			{Name: RolePlatformAdmin, Realm: RealmPlatform, Grants: []Grant{
@@ -114,10 +120,12 @@ func DefaultPolicy() Policy {
 			{Name: RoleOrgOwner, Realm: RealmOrg, Grants: []Grant{
 				{Action: OrgCatalogRead}, {Action: OrgBranchesRead}, {Action: OrgDepartmentsRead}, {Action: OrgMembersRead},
 				{Action: OrgInvitationsCreate}, {Action: OrgInvitationsRead}, {Action: OrgInvitationsRevoke},
+				{Action: OrgMembersManage},
 			}},
 			{Name: RoleOrgAdmin, Realm: RealmOrg, Grants: []Grant{
 				{Action: OrgCatalogRead}, {Action: OrgBranchesRead}, {Action: OrgDepartmentsRead}, {Action: OrgMembersRead},
 				{Action: OrgInvitationsCreate}, {Action: OrgInvitationsRead}, {Action: OrgInvitationsRevoke},
+				{Action: OrgMembersManage},
 			}},
 			{Name: RoleOrgBranchAdmin, Realm: RealmOrg, Grants: []Grant{
 				{Action: OrgBranchesRead, When: isOwnBranch},
@@ -126,6 +134,7 @@ func DefaultPolicy() Policy {
 				{Action: OrgInvitationsCreate, When: inOwnBranch},
 				{Action: OrgInvitationsRead, When: inOwnBranch},
 				{Action: OrgInvitationsRevoke, When: inOwnBranch},
+				{Action: OrgMembersManage, When: inOwnBranch},
 			}},
 			{Name: RoleOrgDepartmentManager, Realm: RealmOrg, Grants: []Grant{
 				{Action: OrgBranchesRead, When: isOwnBranch},
@@ -134,6 +143,7 @@ func DefaultPolicy() Policy {
 				{Action: OrgInvitationsCreate, When: inOwnDepartment},
 				{Action: OrgInvitationsRead, When: inOwnDepartment},
 				{Action: OrgInvitationsRevoke, When: inOwnDepartment},
+				{Action: OrgMembersManage, When: inOwnDepartment},
 			}},
 			{Name: RoleOrgEmployee, Realm: RealmOrg, Grants: []Grant{
 				{Action: OrgBranchesRead, When: isOwnBranch},

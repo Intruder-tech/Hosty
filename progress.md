@@ -2,7 +2,7 @@
 
 Single-page progress tracker. **Updated at the end of every logical unit and every phase** as a mandatory step of the development loop (see `CLAUDE.md` → "Progress tracking"). Detailed per-capability status: `docs/IMPLEMENTATION_STATUS.md`.
 
-Last updated: 2026-12-24 · Current phase: **Phase 2 (Administration)** · Next: **unit 2.6 (permission assignment within platform policy)**
+Last updated: 2026-12-24 · Current phase: **Phase 2 (Administration)** · Next: **unit 2.6b (custom roles bounded by the catalog)**
 
 ## Phase overview
 
@@ -37,7 +37,8 @@ Phase 2 units (provisional, from `docs/ROADMAP.md`; refined as each starts):
 | 2.4a | First owner and invitation acceptance | Complete (pushed) |
 | 2.4b | Invitations by organization members, revocation, listing | Complete (pushed) |
 | 2.5 | Tenant audit chain (done before 2.2c) | Complete (pushed) |
-| 2.6 | Permission assignment within platform policy | Next |
+| 2.6a | Member administration (roles, disable/enable, MFA reset) | Complete (pushed) |
+| 2.6b | Custom roles bounded by the catalog | Next |
 | 2.7 | Step-up for privileged actions | Not started |
 | 2.8 | Organization suspension and reactivation | Not started |
 | 2.9 | Break-glass access | Not started |
@@ -319,3 +320,11 @@ Resolved: D-4 identity built in-house on vetted libraries (owner, 2026-12-22; AD
 - Invitations can be listed per scope and revoked under the same rules. Refusals are recorded in the organization's audit chain.
 - Verified: table-driven policy test, 2 integration tests, full suite passes, mutation testing 13/13 killed, govulncheck clean.
 - Follow-up: CI run 51432514102 failed in test setup. Test packages running in parallel grant on the same database and can collide ("tuple concurrently updated"); the test helper now retries that error. Not a product defect.
+
+### 2026-12-24 — Unit 2.6a Member administration
+
+- Unit 2.6 is split in two: 2.6a covers member administration, 2.6b custom roles (ROADMAP updated).
+- Organization members can now change a member's role and scope, disable and enable accounts, and reset a member's second factor. Each is allowed only within the caller's scope, only below the caller's own role, and never on their own account.
+- The organization always keeps an active owner; the database functions enforce this.
+- Disabling an account and resetting its factor end the member's sessions. This resolves the two gaps deferred from 2.2c and 2.2d.
+- Verified: 2 integration tests, policy test, full suite, mutation testing 16/18 killed (2 survivors are redundant by design), govulncheck clean.

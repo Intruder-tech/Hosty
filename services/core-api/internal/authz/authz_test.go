@@ -380,7 +380,7 @@ func TestOrgInvitationPolicy(t *testing.T) {
 	}
 	for role, allowed := range want {
 		p := Principal{Realm: RealmOrg, ID: "u1", OrgID: org, AAL: 2, Roles: []string{role}, Attrs: scopes[role]}
-		for _, a := range []Action{OrgInvitationsCreate, OrgInvitationsRead, OrgInvitationsRevoke} {
+		for _, a := range []Action{OrgInvitationsCreate, OrgInvitationsRead, OrgInvitationsRevoke, OrgMembersManage} {
 			for name, res := range invs {
 				w := slices.Contains(allowed, name)
 				if d := e.decide(p, a, res); d.Allow != w {

@@ -164,7 +164,7 @@ func newPlatform(ctx context.Context, cfg config.Config, creds credentials, pool
 	if err != nil {
 		return platform{}, err
 	}
-	orgSvc := org.New(tenants, az, logger)
+	orgSvc := org.New(tenants, az, orgIDs, logger)
 	invites := invitation.New(pool, tenants, invitation.DefaultTTL, logger)
 	inviteOwner := enforcer.Require(authz.PlatformOrganizationsInviteOwner, nil)
 	orgAuthn := func(h http.Handler) http.Handler { return orgIDs.RequireSession(orgIDs.RequireMFA(h)) }

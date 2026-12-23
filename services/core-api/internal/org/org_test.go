@@ -6,6 +6,7 @@ import (
 	"encoding/base32"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -18,6 +19,7 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/Intruder-tech/Hosty/services/core-api/internal/authz"
 	"github.com/Intruder-tech/Hosty/services/core-api/internal/config"
@@ -57,7 +59,7 @@ func newEnv(t *testing.T) *env {
 	if err != nil {
 		t.Fatal(err)
 	}
-	svc := New(te.Router, az, discard)
+	svc := New(te.Router, az, ids, discard)
 	cfg, err := config.Load(func(k string) (string, bool) {
 		if k == "CORE_API_CONTROL_PLANE_DATABASE_URL" {
 			return "postgres://u@localhost/db", true
@@ -599,5 +601,193 @@ func TestInvitationListRevokeAccept(t *testing.T) {
 	acts := e.te.TenantActions(t, s.org.ID)
 	if !slices.Contains(acts, "identity.invitation.revoked") || !slices.Contains(acts, "identity.invitation.accepted") {
 		t.Fatalf("chain: %v", acts)
+	}
+}
+
+type membership struct {
+	Role         string `json:"role"`
+	BranchID     string `json:"branch_id,omitempty"`
+	DepartmentID string `json:"department_id,omitempty"`
+}
+
+// TestMemberRoleChanges: who may change whose role, to what and where; the
+// changes and refusals in the organization's chain.
+func TestMemberRoleChanges(t *testing.T) {
+	e := newEnv(t)
+	s := e.build("acme")
+	ctx := tenanttest.Ctx(t)
+	cookies := map[string]string{}
+	for _, name := range []string{"owner", "admin", "branchadmin", "manager", "employee"} {
+		cookies[name], _ = e.session(s, name)
+	}
+	role := func(name string) string {
+		t.Helper()
+		var r, b, d string
+		err := e.te.Superuser(t, s.org.ID).QueryRow(ctx, `SELECT role, coalesce(branch_id::text, ''), coalesce(department_id::text, '')
+			FROM memberships WHERE user_id = $1`, s.users[name]).Scan(&r, &b, &d)
+		if err != nil {
+			return "none"
+		}
+		return strings.TrimRight(r+" "+b+" "+d, " ")
+	}
+	for _, c := range []struct {
+		by, target string
+		to         membership
+		want       int
+		after      string // the target's membership afterwards, when it changes
+	}{
+		{"manager", "employee", membership{"employee", s.b1, s.d2}, 403, ""},      // new scope outside the department
+		{"branchadmin", "south", membership{"employee", s.b2, s.d3}, 403, ""},     // current scope outside the branch
+		{"branchadmin", "peer", membership{"employee", s.b2, s.d3}, 403, ""},      // new scope outside the branch
+		{"branchadmin", "manager", membership{"branch_admin", s.b1, ""}, 403, ""}, // ceiling
+		{"branchadmin", "peer", membership{"department_manager", s.b1, s.d2}, 200, "department_manager " + s.b1 + " " + s.d2},
+		{"admin", "owner", membership{"customer", "", ""}, 403, ""},        // ceiling on the current role
+		{"admin", "customer", membership{"admin", "", ""}, 403, ""},        // ceiling on the new role
+		{"admin", "customer", membership{"employee", s.b1, s.d3}, 400, ""}, // department of another branch
+		{"admin", "customer", membership{"branch_admin", "", ""}, 400, ""}, // scope the role needs
+		{"admin", "customer", membership{"superuser", "", ""}, 400, ""},
+		{"admin", "customer", membership{"employee", "nope", ""}, 400, ""},
+		{"admin", "nomember", membership{"customer", "", ""}, 200, "customer"},
+		{"employee", "customer", membership{"customer", "", ""}, 403, ""},
+		{"owner", "owner", membership{"admin", "", ""}, 409, ""}, // never yourself
+		{"owner", "admin", membership{"owner", "", ""}, 200, "owner"},
+	} {
+		before := role(c.target)
+		code, body := e.post("/org/v1/members/"+s.users[c.target]+"/role", cookies[c.by], c.to)
+		if code != c.want {
+			t.Errorf("%s sets %s to %+v: %d %v, want %d", c.by, c.target, c.to, code, body, c.want)
+			continue
+		}
+		want := before
+		if c.after != "" {
+			want = c.after
+		}
+		if got := role(c.target); got != want {
+			t.Errorf("%s sets %s to %+v: membership %q, want %q", c.by, c.target, c.to, got, want)
+		}
+	}
+	// The admin, now an owner, may demote the original owner, who still
+	// holds the session from before.
+	if code, _ := e.post("/org/v1/members/"+s.users["owner"]+"/role", cookies["admin"], membership{"admin", "", ""}); code != 200 || role("owner") != "admin" {
+		t.Fatalf("new owner demotes the old: %d %s", code, role("owner"))
+	}
+	if code, _ := e.post("/org/v1/members/"+s.users["customer"]+"/role", cookies["owner"], membership{"owner", "", ""}); code != 403 {
+		t.Fatalf("demoted owner still grants owner: %d", code)
+	}
+	for _, path := range []string{"0190a000-0000-7000-8000-00000000dead", "nope"} {
+		if code, _ := e.post("/org/v1/members/"+path+"/role", cookies["admin"], membership{"customer", "", ""}); code != 404 {
+			t.Errorf("unknown member %s: %d", path, code)
+		}
+	}
+	var changed, ceiling, denied int
+	if err := e.te.Superuser(t, s.org.ID).QueryRow(ctx, `
+		SELECT count(*) FILTER (WHERE action = 'identity.member.role_changed'),
+		       count(*) FILTER (WHERE action = 'authz.access.denied' AND details::jsonb->>'reason' = 'role_ceiling'),
+		       count(*) FILTER (WHERE action = 'authz.access.denied')
+		  FROM audit_log WHERE action = 'identity.member.role_changed' OR details::jsonb->>'action' = 'org.members.manage'`).Scan(&changed, &ceiling, &denied); err != nil {
+		t.Fatal(err)
+	}
+	if changed != 4 || ceiling != 4 || denied != 8 {
+		t.Fatalf("chain: %d changes, %d ceiling and %d total refusals; want 4, 4, 8", changed, ceiling, denied)
+	}
+}
+
+// TestMemberDisableAndMFAReset: disabling ends the member's sessions and
+// sign-ins until they are enabled; a reset factor ends their sessions and
+// they enroll again. The last active owner is kept whatever the caller.
+func TestMemberDisableAndMFAReset(t *testing.T) {
+	e := newEnv(t)
+	s := e.build("acme")
+	ctx := tenanttest.Ctx(t)
+	admin, _ := e.session(s, "admin")
+	branchadmin, _ := e.session(s, "branchadmin")
+	peer, _ := e.session(s, "peer")
+	employee, _ := e.session(s, "employee")
+	act := func(cookie, name, verb string) int {
+		code, _ := e.post("/org/v1/members/"+s.users[name]+"/"+verb, cookie, nil)
+		return code
+	}
+	for _, verb := range []string{"role", "disable", "enable", "mfa-reset"} {
+		req, _ := http.NewRequest(http.MethodPost, e.srv.URL+"/org/v1/members/"+s.users["peer"]+"/"+verb, strings.NewReader(`{}`))
+		req.Header.Set("Cookie", branchadmin)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusUnsupportedMediaType {
+			t.Errorf("non-JSON %s: %d", verb, resp.StatusCode)
+		}
+	}
+	if code := act(branchadmin, "south", "disable"); code != 403 {
+		t.Errorf("branch admin disables outside the branch: %d", code)
+	}
+	if code := act(branchadmin, "admin", "disable"); code != 403 {
+		t.Errorf("branch admin disables an admin: %d", code)
+	}
+	if code := act(admin, "owner", "disable"); code != 403 {
+		t.Errorf("admin disables the owner: %d", code)
+	}
+	if code := act(admin, "admin", "disable"); code != 409 {
+		t.Errorf("disable yourself: %d", code)
+	}
+	if code := act(branchadmin, "peer", "disable"); code != 200 {
+		t.Fatalf("branch admin disables in the branch: %d", code)
+	}
+	if code, _ := e.get("/org/v1/members", peer); code != http.StatusUnauthorized {
+		t.Errorf("disabled member's session: %d", code)
+	}
+	var live int
+	if err := e.te.CP.QueryRow(ctx, `SELECT count(*) FROM org_sessions WHERE user_id = $1 AND revoked_at IS NULL`, s.users["peer"]).Scan(&live); err != nil || live != 0 {
+		t.Errorf("disabled member keeps %d live sessions (%v)", live, err)
+	}
+	if _, _, err := e.ids.Login(ctx, s.org.Slug, "peer@example.com", password, testIP, "test"); err == nil {
+		t.Errorf("disabled member signed in")
+	}
+	if code := act(branchadmin, "peer", "disable"); code != 200 {
+		t.Errorf("disable again: %d", code)
+	}
+	if code := act(branchadmin, "peer", "enable"); code != 200 {
+		t.Fatalf("enable: %d", code)
+	}
+	if _, _, err := e.ids.Login(ctx, s.org.Slug, "peer@example.com", password, testIP, "test"); err != nil {
+		t.Errorf("enabled member cannot sign in: %v", err)
+	}
+
+	if code := act(branchadmin, "employee", "mfa-reset"); code != 200 {
+		t.Fatalf("mfa reset: %d", code)
+	}
+	if code, _ := e.get("/org/v1/members", employee); code != http.StatusUnauthorized {
+		t.Errorf("session after mfa reset: %d", code)
+	}
+	su := e.te.Superuser(t, s.org.ID)
+	var factors, codes int
+	if err := su.QueryRow(ctx, `SELECT (SELECT count(*) FROM user_totp WHERE user_id = $1),
+		(SELECT count(*) FROM user_recovery_codes WHERE user_id = $1 AND used_at IS NULL AND revoked_at IS NULL)`,
+		s.users["employee"]).Scan(&factors, &codes); err != nil {
+		t.Fatal(err)
+	}
+	if factors != 0 || codes != 0 {
+		t.Fatalf("after reset: %d authenticators, %d usable recovery codes", factors, codes)
+	}
+	// The member enrolls again at the next sign-in.
+	e.session(s, "employee")
+
+	// The database keeps an active owner even if the application would not.
+	for _, q := range []string{
+		`SELECT admin_set_membership($1, 'admin', NULL, NULL)`,
+		`SELECT admin_set_user_status($1, 'disabled')`,
+	} {
+		_, err := su.Exec(ctx, q, s.users["owner"])
+		var pgErr *pgconn.PgError
+		if !errors.As(err, &pgErr) || pgErr.Code != "HT001" {
+			t.Errorf("%s on the only owner: %v", q, err)
+		}
+	}
+	acts := e.te.TenantActions(t, s.org.ID)
+	for _, a := range []string{"identity.member.disabled", "identity.member.enabled", "identity.member.mfa_reset"} {
+		if !slices.Contains(acts, a) {
+			t.Errorf("chain lacks %s", a)
+		}
 	}
 }

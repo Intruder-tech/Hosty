@@ -310,6 +310,17 @@ func (s *OrgService) createSession(ctx context.Context, db Execer, terms session
 	return ses, err
 }
 
+// RevokeUserSessions ends every live session of an account (when it is
+// disabled or its second factor is reset). It returns how many it ended.
+func (s *OrgService) RevokeUserSessions(ctx context.Context, orgID, userID string) (int64, error) {
+	tag, err := s.cp.Exec(ctx, `UPDATE org_sessions SET revoked_at = now()
+		WHERE organization_id = $1 AND user_id = $2 AND revoked_at IS NULL`, orgID, userID)
+	if err != nil {
+		return 0, fmt.Errorf("identity: revoke sessions: %w", err)
+	}
+	return tag.RowsAffected(), nil
+}
+
 func (s *OrgService) revoke(ctx context.Context, sessionID string) error {
 	_, err := s.cp.Exec(ctx, `UPDATE org_sessions SET revoked_at = now() WHERE id = $1 AND revoked_at IS NULL`, sessionID)
 	return err

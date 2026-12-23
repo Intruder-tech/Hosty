@@ -45,9 +45,9 @@ func mayGrant(p authz.Principal, role string) bool {
 	return false
 }
 
-// decideInvitation authorizes action on res for an invitation granting
+// decideGrant authorizes action on res for an invitation granting
 // role. A refusal is logged and recorded in the organization's chain.
-func (s *Service) decideInvitation(ctx context.Context, p authz.Principal, action authz.Action, res authz.Resource, role string) (bool, error) {
+func (s *Service) decideGrant(ctx context.Context, p authz.Principal, action authz.Action, res authz.Resource, role string) (bool, error) {
 	d, err := s.az.Authorize(ctx, p, action, res)
 	if err != nil {
 		return false, err
@@ -88,7 +88,7 @@ func (s *Service) createInvitation(w http.ResponseWriter, r *http.Request) {
 		writeInvitationError(w, r, err)
 		return
 	}
-	ok, err := s.decideInvitation(ctx, p, authz.OrgInvitationsCreate, invitationResource(p.OrgID, "", &req.BranchID, &req.DepartmentID), req.Role)
+	ok, err := s.decideGrant(ctx, p, authz.OrgInvitationsCreate, invitationResource(p.OrgID, "", &req.BranchID, &req.DepartmentID), req.Role)
 	if err != nil {
 		httpserver.WriteProblem(w, r, http.StatusServiceUnavailable, "")
 		return
@@ -206,7 +206,7 @@ func (s *Service) revokeInvitation(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, errDenied):
 		// Decided again after the transaction ended, which records the
 		// refusal on its own connection.
-		if _, derr := s.decideInvitation(ctx, p, authz.OrgInvitationsRevoke, res, v.Role); derr != nil {
+		if _, derr := s.decideGrant(ctx, p, authz.OrgInvitationsRevoke, res, v.Role); derr != nil {
 			httpserver.WriteProblem(w, r, http.StatusServiceUnavailable, "")
 			return
 		}

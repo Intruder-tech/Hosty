@@ -52,7 +52,8 @@ Provisional units (drafted at the end of Phase 1, refined as each starts):
 | 2.4a | First owner of a new organization and invitation acceptance (single-use, expiring). Done | 2.3 | Token reuse, expiry and cross-organization use refused; audited |
 | 2.4b | Invitations by organization members within their role, revocation and listing. Done | 2.4a | Cannot invite above one's own role or outside one's scope; audited |
 | 2.5 | Tenant audit chain (deferred from 1.8), anchored in the control plane. Done before 2.2c, so organization sign-in is audited in its own chain | 2.2b | Tampering detected; anchors verified |
-| 2.6 | Permission assignment within platform policy (custom roles bounded by the catalog) | 2.3 | Cannot grant beyond the catalog or above the assigner |
+| 2.6a | Member administration: assign roles and scopes within the role ceiling, disable and enable accounts (revoking sessions), reset a member's second factor. Done | 2.4b | Cannot assign above the assigner or outside their scope; the organization keeps an active owner |
+| 2.6b | Custom roles bounded by the catalog | 2.6a | Cannot grant beyond the catalog or above the assigner |
 | 2.7 | Step-up re-verification for privileged actions | 2.3 | Privileged actions refused without a fresh second factor |
 | 2.8 | Organization suspension and reactivation | 2.3 | Suspended: routing stops, sessions revoked, audited |
 | 2.9 | Break-glass access: time-boxed, approved, audited | 2.7 | No standing access; expiry enforced; every use audited |

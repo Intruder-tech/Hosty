@@ -1262,6 +1262,158 @@ paths:
         "415": { $ref: "#/components/responses/NotJSON" }
         "429": { $ref: "#/components/responses/TooManyRequests" }
         "503": { $ref: "#/components/responses/Unavailable" }
+  /org/v1/members/{id}/role:
+    post:
+      tags: [org]
+      operationId: orgChangeMemberRole
+      summary: Change a member's role and scope
+      description: |
+        Requires an `aal` 2 organization session, `org.members.manage` for the
+        member's current scope, and a role above the member's (owners: any).
+        Never on your own account (`409`). Refusals are recorded in the
+        organization's audit chain.
+        The new role and scope must be within the caller's reach too. `400`
+        when the scope does not fit the role or names a department of another
+        branch; `409` when it would leave the organization without an active
+        owner.
+      x-required-permission: org.members.manage
+      security:
+        - orgSession: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [role]
+              properties:
+                role: { type: string, enum: [owner, admin, branch_admin, department_manager, employee, customer] }
+                branch_id: { type: string, format: uuid }
+                department_id: { type: string, format: uuid }
+      responses:
+        "200":
+          description: The member afterwards.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Member"
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "415": { $ref: "#/components/responses/NotJSON" }
+        "429": { $ref: "#/components/responses/TooManyRequests" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+  /org/v1/members/{id}/disable:
+    post:
+      tags: [org]
+      operationId: orgDisableMember
+      summary: Disable a member's account
+      description: |
+        Requires an `aal` 2 organization session, `org.members.manage` for the
+        member's current scope, and a role above the member's (owners: any).
+        Never on your own account (`409`). Refusals are recorded in the
+        organization's audit chain.
+        Ends the member's sessions; they cannot sign in until enabled. `409`
+        when it would leave the organization without an active owner. Send
+        `Content-Type: application/json` (no body needed).
+      x-required-permission: org.members.manage
+      security:
+        - orgSession: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: The member afterwards.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Member"
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "415": { $ref: "#/components/responses/NotJSON" }
+        "429": { $ref: "#/components/responses/TooManyRequests" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+  /org/v1/members/{id}/enable:
+    post:
+      tags: [org]
+      operationId: orgEnableMember
+      summary: Enable a disabled member's account
+      description: |
+        Requires an `aal` 2 organization session, `org.members.manage` for the
+        member's current scope, and a role above the member's (owners: any).
+        Never on your own account (`409`). Refusals are recorded in the
+        organization's audit chain.
+        Send `Content-Type: application/json` (no body needed).
+      x-required-permission: org.members.manage
+      security:
+        - orgSession: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: The member afterwards.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Member"
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "415": { $ref: "#/components/responses/NotJSON" }
+        "429": { $ref: "#/components/responses/TooManyRequests" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+  /org/v1/members/{id}/mfa-reset:
+    post:
+      tags: [org]
+      operationId: orgResetMemberMFA
+      summary: Reset a member's second factor
+      description: |
+        Requires an `aal` 2 organization session, `org.members.manage` for the
+        member's current scope, and a role above the member's (owners: any).
+        Never on your own account (`409`). Refusals are recorded in the
+        organization's audit chain.
+        Removes the member's authenticator, revokes their unused recovery
+        codes and ends their sessions; they enroll again at their next
+        sign-in. Send `Content-Type: application/json` (no body needed).
+      x-required-permission: org.members.manage
+      security:
+        - orgSession: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: The member afterwards.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Member"
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "415": { $ref: "#/components/responses/NotJSON" }
+        "429": { $ref: "#/components/responses/TooManyRequests" }
+        "503": { $ref: "#/components/responses/Unavailable" }
 components:
   securitySchemes:
     adminSession:
