@@ -243,7 +243,7 @@ func TestPasskeyAssertionRejections(t *testing.T) {
 	}
 	// Five failures throttle the session's second factor.
 	if got := e.post(pk+"/assertion", "{}", pending).StatusCode; got != http.StatusTooManyRequests {
-		t.Fatalf("after %d failures: %d, want 429", mfaFailures, got)
+		t.Fatalf("after %d failures: %d, want 429", mfaLockout.Max, got)
 	}
 }
 

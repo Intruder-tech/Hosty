@@ -1,7 +1,9 @@
 // Package ratelimit implements token-bucket rate limits shared by every
 // core-api instance through Valkey, with a failure policy per rule: fail
 // closed (auth, provisioning, spend) or degrade to an in-process bucket
-// (low-risk reads) when Valkey is unavailable.
+// (low-risk reads) when Valkey is unavailable. It also keeps failure
+// lockouts (failed sign-ins, failed codes), shared the same way and always
+// failing closed.
 package ratelimit
 
 import (
@@ -67,24 +69,31 @@ type Decision struct {
 	RetryAfter time.Duration // when refused: until a token is available
 }
 
-// backend takes cost tokens from the bucket at key.
+// backend is the shared store: token buckets and failure counters.
 type backend interface {
+	// take takes cost tokens from the bucket at key.
 	take(ctx context.Context, key string, r Rule, cost int) (Decision, error)
+	// failures returns the failure count at key, adding one first when add
+	// (a new count expires after window).
+	failures(ctx context.Context, key string, window time.Duration, add bool) (int, error)
+	// clear deletes the failure count at key.
+	clear(ctx context.Context, key string) error
 }
 
 // Limiter applies rules. With no shared backend (local and ci only) every
 // rule uses the in-process bucket.
 type Limiter struct {
-	shared  backend
-	local   *Local
-	timeout time.Duration
-	logger  *slog.Logger
+	shared   backend
+	local    *Local
+	lockouts *localLockouts // used only without a shared backend
+	timeout  time.Duration
+	logger   *slog.Logger
 }
 
 // New returns a Limiter over the shared backend, or in-process only when
 // shared is nil.
 func New(shared *Valkey, logger *slog.Logger) *Limiter {
-	l := &Limiter{local: NewLocal(100_000), timeout: 250 * time.Millisecond, logger: logger}
+	l := &Limiter{local: NewLocal(100_000), lockouts: newLocalLockouts(100_000), timeout: 250 * time.Millisecond, logger: logger}
 	if shared != nil {
 		l.shared = shared
 	}

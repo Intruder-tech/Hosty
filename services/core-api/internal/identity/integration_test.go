@@ -61,6 +61,12 @@ func testCtx(t *testing.T) context.Context {
 // only cp_app_rw (as in production) and creates one admin.
 func newEnv(t *testing.T) *env {
 	t.Helper()
+	return newEnvWith(t, nil)
+}
+
+// newEnvWith is newEnv with the service options adjusted by opt.
+func newEnvWith(t *testing.T, opt func(*Options)) *env {
+	t.Helper()
 	ctx := testCtx(t)
 	dbURL := testdb.New(t)
 	sqlDB, err := sql.Open("pgx", dbURL)
@@ -98,10 +104,14 @@ func newEnv(t *testing.T) *env {
 	if _, err := rand.Read(mfaKey); err != nil {
 		t.Fatal(err)
 	}
-	ids, err := NewService(ctx, pool, Options{
+	opts := Options{
 		IdleTimeout: 30 * time.Minute, MaxAge: 12 * time.Hour, Argon2: testParams, MFAKey: mfaKey,
 		WebAuthnRPID: testRPID, WebAuthnOrigins: []string{testOrigin},
-	}, discard)
+	}
+	if opt != nil {
+		opt(&opts)
+	}
+	ids, err := NewService(ctx, pool, opts, discard)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -417,12 +427,12 @@ func TestAccountChangesRevokeSessions(t *testing.T) {
 
 func TestLoginThrottling(t *testing.T) {
 	e := newEnv(t)
-	for range emailFailures {
+	for range emailLockout.Max {
 		e.do(http.MethodPost, "/platform/v1/auth/login", loginBody(adminEmail, "wrong-password-but-long"), "")
 	}
 	resp := e.do(http.MethodPost, "/platform/v1/auth/login", loginBody(adminEmail, adminPassword), "")
 	if resp.StatusCode != http.StatusTooManyRequests || resp.Header.Get("Retry-After") == "" {
-		t.Fatalf("want 429 with Retry-After after %d failures, got %d", emailFailures, resp.StatusCode)
+		t.Fatalf("want 429 with Retry-After after %d failures, got %d", emailLockout.Max, resp.StatusCode)
 	}
 }
 

@@ -97,8 +97,18 @@ type platform struct {
 }
 
 // newPlatform builds the platform-realm services on pool. It does not query
-// the database.
-func newPlatform(ctx context.Context, cfg config.Config, creds credentials, pool *pgxpool.Pool, logger *slog.Logger) (platform, error) {
+// the database. The rate limiter also keeps the sign-in failure lockouts, so
+// they are shared by every instance.
+func newPlatform(ctx context.Context, cfg config.Config, creds credentials, pool *pgxpool.Pool, logger *slog.Logger) (_ platform, err error) {
+	limits, closeLimits, err := newLimiter(ctx, cfg, creds, logger)
+	if err != nil {
+		return platform{}, err
+	}
+	defer func() {
+		if err != nil {
+			closeLimits()
+		}
+	}()
 	ids, err := identity.NewService(ctx, pool, identity.Options{
 		IdleTimeout: cfg.AdminSessionIdleTimeout,
 		MaxAge:      cfg.AdminSessionMaxAge,
@@ -106,6 +116,8 @@ func newPlatform(ctx context.Context, cfg config.Config, creds credentials, pool
 
 		WebAuthnRPID:    cfg.WebAuthnRPID,
 		WebAuthnOrigins: cfg.WebAuthnOrigins,
+
+		Limits: limits,
 	}, logger)
 	if err != nil {
 		return platform{}, err
@@ -118,10 +130,6 @@ func newPlatform(ctx context.Context, cfg config.Config, creds credentials, pool
 	enforcer := authz.NewEnforcer(az, identity.PlatformPrincipal, logger).RecordDenials(recorder)
 	orgs := tenancy.NewStore(pool, tenantCluster)
 	prov, err := newProvisioner(ctx, cfg, creds, orgs, logger)
-	if err != nil {
-		return platform{}, err
-	}
-	limits, closeLimits, err := newLimiter(ctx, cfg, creds, logger)
 	if err != nil {
 		return platform{}, err
 	}

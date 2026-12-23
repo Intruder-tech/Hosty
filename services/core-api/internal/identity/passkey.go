@@ -334,7 +334,7 @@ func (s *Service) RevokePasskey(ctx context.Context, ses Session, id string) err
 // passkeyFail counts a failure and logs the library's reason (it contains no
 // key material) for diagnosis; the client only learns that it failed.
 func (s *Service) passkeyFail(ctx context.Context, ses Session, reason string, cause error) error {
-	s.byMFA.Fail(mfaKey(ses))
+	counted := s.limits.Fail(ctx, mfaLockout, ses.AdminID)
 	attrs := []any{"admin_id", ses.AdminID, "session_id", ses.ID, "reason", reason}
 	var pe *protocol.Error
 	if errors.As(cause, &pe) {
@@ -344,6 +344,9 @@ func (s *Service) passkeyFail(ctx context.Context, ses Session, reason string, c
 	s.logger.InfoContext(ctx, "passkey verification failed", attrs...)
 	s.record(ctx, adminEvent(ses, "identity.mfa.failed", audit.Failure, netip.Addr{},
 		map[string]string{"factor": "passkey", "reason": reason}))
+	if counted != nil {
+		return fmt.Errorf("identity: count failed passkey: %w", counted)
+	}
 	return ErrPasskeyRejected
 }
 

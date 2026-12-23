@@ -46,6 +46,11 @@ func uniqueRule(t *testing.T, burst int, every time.Duration, p Policy) Rule {
 	return Rule{Name: "test-" + hex.EncodeToString(b), Burst: burst, Every: every, OnUnavailable: p}
 }
 
+func uniqueLockout(t *testing.T, maxFailures int, window time.Duration) Lockout {
+	t.Helper()
+	return Lockout{Name: uniqueRule(t, 1, time.Second, FailClosed).Name, Max: maxFailures, Window: window}
+}
+
 func newValkey(t *testing.T, addr string, pw func(context.Context) (string, error)) *Valkey {
 	t.Helper()
 	v, err := NewValkey(testCtx(t), ValkeyOptions{Addr: addr, Password: pw}, discard)
@@ -348,6 +353,10 @@ func TestValkeyOutOfMemoryFailsClosed(t *testing.T) {
 	if _, err := l.Allow(ctx, r, "k"); !errors.Is(err, ErrUnavailable) {
 		t.Fatalf("out of memory: %v", err)
 	}
+	lo := uniqueLockout(t, 3, time.Minute)
+	if err := l.Fail(ctx, lo, "k"); !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("lockout failure not recorded under out of memory must be reported: %v", err)
+	}
 }
 
 func TestValkeyBurstOfOne(t *testing.T) {
@@ -360,5 +369,99 @@ func TestValkeyBurstOfOne(t *testing.T) {
 	}
 	if d, err := l.Allow(ctx, r, "k"); err != nil || d.Allowed || d.RetryAfter < 59*time.Minute {
 		t.Fatalf("second request: %+v %v", d, err)
+	}
+}
+
+func TestValkeyLockoutIsSharedAcrossInstances(t *testing.T) {
+	addr, pw := valkeyAddr(t)
+	ctx := testCtx(t)
+	l1 := New(newValkey(t, addr, pw), discard)
+	l2 := New(newValkey(t, addr, pw), discard)
+	lo := uniqueLockout(t, 100, time.Minute)
+
+	var wg sync.WaitGroup
+	for i := range 100 {
+		wg.Go(func() {
+			l := l1
+			if i%2 == 1 {
+				l = l2
+			}
+			if err := l.Fail(ctx, lo, "alice@example.com"); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	wg.Wait()
+	c := raw(t, addr)
+	n, err := c.Do(ctx, c.B().Get().Key(lockoutKey(lo.Name, "alice@example.com")).Build()).AsInt64()
+	if err != nil || n != 100 {
+		t.Fatalf("count %d %v; want every failure counted once", n, err)
+	}
+	for _, l := range []*Limiter{l1, l2} {
+		if b, err := l.Blocked(ctx, lo, "alice@example.com"); err != nil || !b {
+			t.Fatalf("blocked %v %v; want blocked on every instance", b, err)
+		}
+	}
+	if b, err := l1.Blocked(ctx, lo, "bob@example.com"); err != nil || b {
+		t.Fatalf("other key: %v %v", b, err)
+	}
+	if err := l2.Reset(ctx, lo, "alice@example.com"); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := l1.Blocked(ctx, lo, "alice@example.com"); err != nil || b {
+		t.Fatalf("reset on one instance must clear it for all: %v %v", b, err)
+	}
+}
+
+func TestValkeyLockoutWindowIsFixedAndExpires(t *testing.T) {
+	addr, pw := valkeyAddr(t)
+	ctx := testCtx(t)
+	l := New(newValkey(t, addr, pw), discard)
+	lo := uniqueLockout(t, 2, time.Second)
+	c := raw(t, addr)
+	key := lockoutKey(lo.Name, "k")
+
+	if err := l.Fail(ctx, lo, "k"); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(400 * time.Millisecond)
+	if err := l.Fail(ctx, lo, "k"); err != nil {
+		t.Fatal(err)
+	}
+	ttl, err := c.Do(ctx, c.B().Pttl().Key(key).Build()).AsInt64()
+	if err != nil || ttl <= 0 || ttl > 650 {
+		t.Fatalf("pttl %d %v; the window must start at the first failure", ttl, err)
+	}
+	if b, err := l.Blocked(ctx, lo, "k"); err != nil || !b {
+		t.Fatalf("want blocked: %v %v", b, err)
+	}
+	time.Sleep(time.Duration(ttl)*time.Millisecond + 100*time.Millisecond)
+	if b, err := l.Blocked(ctx, lo, "k"); err != nil || b {
+		t.Fatalf("window over; want unblocked: %v %v", b, err)
+	}
+	keys, err := c.Do(ctx, c.B().Keys().Pattern("lo:"+lo.Name+":*").Build()).AsStrSlice()
+	if err != nil || len(keys) != 0 {
+		t.Fatalf("expired count left behind: %v %v", keys, err)
+	}
+}
+
+func TestValkeyLockoutOutageFailsClosed(t *testing.T) {
+	addr, pw := valkeyAddr(t)
+	ctx := testCtx(t)
+	p := startProxy(t, addr, "")
+	l := New(newValkey(t, p.addr(), pw), discard)
+	lo := uniqueLockout(t, 3, time.Minute)
+	if b, err := l.Blocked(ctx, lo, "k"); err != nil || b {
+		t.Fatalf("before the outage: %v %v", b, err)
+	}
+	p.cut()
+	if _, err := l.Blocked(ctx, lo, "k"); !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("Blocked during the outage: %v", err)
+	}
+	if err := l.Fail(ctx, lo, "k"); !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("Fail during the outage: %v", err)
+	}
+	if err := l.Reset(ctx, lo, "k"); !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("Reset during the outage: %v", err)
 	}
 }

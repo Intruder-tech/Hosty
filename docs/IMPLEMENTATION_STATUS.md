@@ -39,6 +39,7 @@ Legend: **Not started** · **In progress** · **Implemented** (code exists, not 
 
 | Unit | Status | Evidence |
 |------|--------|----------|
+| 2.2a Shared failure lockouts | Validated | `ratelimit.Lockout`: fixed-window failure counts in Valkey (atomic `INCR` + `PEXPIRE NX`, hashed keys), failing closed, with an in-process store for local and ci. `identity` uses it for its 3 lockouts, replacing the per-instance `FailureLimiter`. 7 lockout unit tests and 3 Valkey integration tests: shared across instances with 100 concurrent failures counted exactly; fixed window that expires; outage fails closed; out-of-memory refusal reported. 3 identity integration tests: lockout shared by two service instances and cleared by a success on either; sign-in 503 without the store; uncounted failures (password, TOTP, passkey) answer 503, not 401. Mutation testing 24/24 killed after 3 tests were added. Contract: 404 documented for passkey routes when passkeys are not configured. Full suite passes on Windows. Linux `-race` and the live check that a lockout survives a core-api restart run in CI, because the local WSL VM crashed on builds (host memory exhausted). Local negative control: the pre-change image loses the lockout on restart |
 | 2.1 OpenAPI contract for the platform API | Validated | `packages/contracts/openapi/platform.yaml` (OpenAPI 3.1.1, 25 operations). 3 contract tests build the real router through the new `newPlatform`:<br>- route set equals the contract;<br>- each operation sent without a session gets 401 exactly where the contract requires the session, and only documented statuses;<br>- documented permissions are platform catalog actions.<br>Mutation check: 6 of 7 drift mutants killed (renamed path, wrongly public or secured operation, unknown permission, undocumented status, unmounted routes). The survivor, authz routes without session middleware, is equivalent: the enforcer answers 401 without a principal. Redocly `recommended-strict` lint passes and exits 1 on a broken document. Full suite passes |
 
 ## Platform capabilities
@@ -57,7 +58,8 @@ Legend: **Not started** · **In progress** · **Implemented** (code exists, not 
 | Tenant provisioning (database, roles, credentials, migrations, status) | Validated (unit 1.8) |
 | Tenant connection routing (per-tenant pools, identity check, status cache, eviction) | Validated (unit 1.9); first consumers in Phase 2 |
 | Audit log | Validated (unit 1.6, platform chain); tenant chains with the first tenant business events (Phase 2) |
-| Rate limiting (shared token buckets, fail-closed classes) | Validated (unit 1.10); thresholds provisional; identity failure lockouts still per instance (unit 2.2) |
+| Rate limiting (shared token buckets, fail-closed classes) | Validated (unit 1.10); thresholds provisional |
+| Shared failure lockouts (platform-admin sign-in and second factors) | Validated (unit 2.2a) |
 | Administration workspaces | Not started |
 | AI runtime | Not started |
 | Communication gateway | Not started |

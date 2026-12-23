@@ -128,6 +128,16 @@ func (f *failingBackend) take(context.Context, string, Rule, int) (Decision, err
 	return Decision{}, errors.New("connection refused")
 }
 
+func (f *failingBackend) failures(context.Context, string, time.Duration, bool) (int, error) {
+	f.calls++
+	return 0, errors.New("connection refused")
+}
+
+func (f *failingBackend) clear(context.Context, string) error {
+	f.calls++
+	return errors.New("connection refused")
+}
+
 func TestPolicyWhenSharedLimiterIsDown(t *testing.T) {
 	fb := &failingBackend{}
 	l := &Limiter{shared: fb, local: NewLocal(10), timeout: time.Second, logger: discard}

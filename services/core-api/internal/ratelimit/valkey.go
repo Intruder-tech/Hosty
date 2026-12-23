@@ -45,6 +45,14 @@ redis.call('PEXPIRE', KEYS[1], math.ceil(burst * every / 1000) + 1000)
 return {allowed, math.floor(tokens), retry}
 `
 
+// failScript adds one failure and starts the window on the first one.
+// KEYS[1] counter; ARGV window (milliseconds). Returns the new count.
+const failScript = `
+local n = redis.call('INCR', KEYS[1])
+redis.call('PEXPIRE', KEYS[1], ARGV[1], 'NX')
+return n
+`
+
 // ValkeyOptions configure the shared backend.
 type ValkeyOptions struct {
 	Addr string // host:port
@@ -60,6 +68,7 @@ type ValkeyOptions struct {
 type Valkey struct {
 	opts   valkey.ClientOption
 	script *valkey.Lua
+	fail   *valkey.Lua
 	logger *slog.Logger
 
 	mu       sync.Mutex
@@ -102,7 +111,7 @@ func NewValkey(ctx context.Context, o ValkeyOptions, logger *slog.Logger) (*Valk
 			return valkey.AuthCredentials{Password: pw}, nil
 		}
 	}
-	v := &Valkey{opts: co, script: valkey.NewLuaScript(takeScript), logger: logger, dialing: true}
+	v := &Valkey{opts: co, script: valkey.NewLuaScript(takeScript), fail: valkey.NewLuaScript(failScript), logger: logger, dialing: true}
 	v.dial(ctx)
 	return v, nil
 }
@@ -162,6 +171,30 @@ func (v *Valkey) take(ctx context.Context, key string, r Rule, cost int) (Decisi
 		}
 	}
 	return Decision{Allowed: n[0] == 1, Remaining: int(n[1]), RetryAfter: time.Duration(n[2]) * time.Microsecond}, nil
+}
+
+func (v *Valkey) failures(ctx context.Context, key string, window time.Duration, add bool) (int, error) {
+	c, err := v.get()
+	if err != nil {
+		return 0, err
+	}
+	if add {
+		n, err := v.fail.Exec(ctx, c, []string{key}, []string{strconv.FormatInt(max(window.Milliseconds(), 1), 10)}).AsInt64()
+		return int(n), err
+	}
+	n, err := c.Do(ctx, c.B().Get().Key(key).Build()).AsInt64()
+	if valkey.IsValkeyNil(err) {
+		return 0, nil
+	}
+	return int(n), err
+}
+
+func (v *Valkey) clear(ctx context.Context, key string) error {
+	c, err := v.get()
+	if err != nil {
+		return err
+	}
+	return c.Do(ctx, c.B().Del().Key(key).Build()).Error()
 }
 
 // Close closes the client; later calls fail as unavailable.

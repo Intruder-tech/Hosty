@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/Intruder-tech/Hosty/services/core-api/internal/audit"
+	"github.com/Intruder-tech/Hosty/services/core-api/internal/ratelimit"
 )
 
 // Errors returned to handlers. They carry no detail about which check failed.
@@ -28,21 +29,22 @@ var (
 	ErrMFALocked          = errors.New("identity: authenticator locked after repeated failures")
 )
 
-// Login throttling (in-process; distributed limits arrive in unit 1.10).
-const (
-	emailFailures   = 5
-	ipFailures      = 20
-	loginWindow     = 15 * time.Minute
-	limiterMaxKeys  = 10000
-	hashConcurrency = 4
+// Failure lockouts, shared by every instance through the rate limiter's
+// store (Valkey) and failing closed when it is unavailable: per email and
+// per client address for passwords, per admin for second factors.
+var (
+	emailLockout = ratelimit.Lockout{Name: "admin-login-email", Max: 5, Window: 15 * time.Minute}
+	ipLockout    = ratelimit.Lockout{Name: "admin-login-ip", Max: 20, Window: 15 * time.Minute}
+	mfaLockout   = ratelimit.Lockout{Name: "admin-mfa", Max: 5, Window: 15 * time.Minute}
 )
+
+const hashConcurrency = 4
 
 // Multi-factor limits. A password-only (aal 1) session exists only to
 // complete MFA, so it is short-lived. TOTP locks after totpLockout
 // consecutive failures (persisted, so restarts do not reset it; NIST SP
 // 800-63B allows at most 100); a recovery code or an operator reset unlocks it.
 const (
-	mfaFailures   = 5
 	totpLockout   = 10
 	pendingIdle   = 5 * time.Minute
 	pendingMaxAge = 10 * time.Minute
@@ -60,15 +62,24 @@ type Options struct {
 	// disables them.
 	WebAuthnRPID    string
 	WebAuthnOrigins []string
+	// Limits keeps the failure lockouts (a *ratelimit.Limiter); nil keeps
+	// them in process (tests, and local and ci without Valkey).
+	Limits Lockouts
+}
+
+// Lockouts counts failures; *ratelimit.Limiter implements it. Errors wrap
+// ratelimit.ErrUnavailable when the store cannot answer.
+type Lockouts interface {
+	Blocked(ctx context.Context, lo ratelimit.Lockout, key string) (bool, error)
+	Fail(ctx context.Context, lo ratelimit.Lockout, key string) error
+	Reset(ctx context.Context, lo ratelimit.Lockout, key string) error
 }
 
 // Service authenticates platform administrators and manages their sessions.
 type Service struct {
 	store     store
 	hasher    *Hasher
-	byEmail   *FailureLimiter
-	byIP      *FailureLimiter
-	byMFA     *FailureLimiter
+	limits    Lockouts
 	keys      *mfaKeys
 	wa        *webauthn.WebAuthn // nil when passkeys are not configured
 	rpID      string
@@ -92,6 +103,10 @@ func NewService(ctx context.Context, pool *pgxpool.Pool, opts Options, logger *s
 	if err != nil {
 		return nil, fmt.Errorf("identity: webauthn config: %w", err)
 	}
+	var limits Lockouts = ratelimit.New(nil, logger)
+	if opts.Limits != nil {
+		limits = opts.Limits
+	}
 	h := NewHasher(opts.Argon2, hashConcurrency)
 	// Unknown or disabled accounts are verified against this hash so their
 	// response time matches that of a wrong password.
@@ -102,9 +117,7 @@ func NewService(ctx context.Context, pool *pgxpool.Pool, opts Options, logger *s
 	return &Service{
 		store:     store{pool: pool},
 		hasher:    h,
-		byEmail:   NewFailureLimiter(emailFailures, loginWindow, limiterMaxKeys),
-		byIP:      NewFailureLimiter(ipFailures, loginWindow, limiterMaxKeys),
-		byMFA:     NewFailureLimiter(mfaFailures, loginWindow, limiterMaxKeys),
+		limits:    limits,
 		keys:      keys,
 		wa:        wa,
 		rpID:      opts.WebAuthnRPID,
@@ -124,23 +137,29 @@ func NormalizeEmail(email string) string { return strings.ToLower(strings.TrimSp
 // session token, which the caller hands to the client and must never log.
 func (s *Service) Login(ctx context.Context, email, password string, ip netip.Addr, userAgent string) (string, Session, error) {
 	email = NormalizeEmail(email)
-	emailKey, ipKey := "email:"+email, "ip:"+ip.String()
-	if s.byIP.Blocked(ipKey) || s.byEmail.Blocked(emailKey) {
-		s.logger.WarnContext(ctx, "platform admin login throttled")
-		return "", Session{}, ErrThrottled
+	ipKey := ip.String()
+	if err := s.throttled(ctx, lockCheck{ipLockout, ipKey}, lockCheck{emailLockout, email}); err != nil {
+		if errors.Is(err, ErrThrottled) {
+			s.logger.WarnContext(ctx, "platform admin login throttled")
+		}
+		return "", Session{}, err
 	}
 
 	// fail records every failed login, also for unknown accounts, so the
-	// audit write cannot reveal whether an account exists by its timing.
+	// audit write cannot reveal whether an account exists by its timing. A
+	// failure that cannot be counted is reported as unavailable, never as a
+	// plain wrong password, so lockouts cannot be bypassed.
 	fail := func(reason, adminID string) (string, Session, error) {
-		s.byEmail.Fail(emailKey)
-		s.byIP.Fail(ipKey)
+		counted := errors.Join(s.limits.Fail(ctx, emailLockout, email), s.limits.Fail(ctx, ipLockout, ipKey))
 		s.logger.InfoContext(ctx, "platform admin login failed", "reason", reason)
 		s.record(ctx, audit.Entry{
 			ActorType: audit.ActorAnonymous, Action: "identity.login.failed", Outcome: audit.Failure,
 			TargetType: "platform_admin", TargetID: adminID, IP: ipString(ip),
 			Details: map[string]string{"reason": reason},
 		})
+		if counted != nil {
+			return "", Session{}, fmt.Errorf("identity: count failed login: %w", counted)
+		}
 		return "", Session{}, ErrInvalidCredentials
 	}
 
@@ -193,10 +212,39 @@ func (s *Service) Login(ctx context.Context, email, password string, ip netip.Ad
 		return "", Session{}, fmt.Errorf("identity: create session: %w", err)
 	}
 	ses.Email = admin.Email
-	s.byEmail.Reset(emailKey)
+	s.resetLockout(ctx, emailLockout, email)
 	s.logger.InfoContext(ctx, "platform admin password accepted; MFA pending", "admin_id", admin.ID, "session_id", ses.ID)
 	s.record(ctx, adminEvent(ses, "identity.login.password_accepted", audit.Success, ip, nil))
 	return tok, ses, nil
+}
+
+// lockCheck names one lockout and the key it is checked for.
+type lockCheck struct {
+	lo  ratelimit.Lockout
+	key string
+}
+
+// throttled returns ErrThrottled when one of the lockouts is exhausted, and
+// wraps ratelimit.ErrUnavailable when the store cannot answer.
+func (s *Service) throttled(ctx context.Context, checks ...lockCheck) error {
+	for _, c := range checks {
+		blocked, err := s.limits.Blocked(ctx, c.lo, c.key)
+		if err != nil {
+			return fmt.Errorf("identity: lockout check: %w", err)
+		}
+		if blocked {
+			return ErrThrottled
+		}
+	}
+	return nil
+}
+
+// resetLockout clears a lockout after a success; a failure only leaves the
+// earlier failures counted until the window ends.
+func (s *Service) resetLockout(ctx context.Context, lo ratelimit.Lockout, key string) {
+	if err := s.limits.Reset(ctx, lo, key); err != nil {
+		s.logger.WarnContext(ctx, "lockout reset failed", "lockout", lo.Name, "error", err.Error())
+	}
 }
 
 // Authenticate resolves a session token, extending its idle expiry.

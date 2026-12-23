@@ -136,9 +136,13 @@ Implemented (unit 1.10, `internal/ratelimit`, ADR-022 Proposed):
 - **Fail closed:** a fail-closed rule answers `503` with `Retry-After: 1` when Valkey is down, unreachable at startup, unresponsive (250 ms limiter timeout), refuses the password, or is out of memory. Valkey runs with `noeviction`, so memory pressure refuses writes instead of silently resetting buckets. Each case is tested; the live stack was checked with Valkey stopped (auth `503`, other routes and readiness unaffected, recovery on restart). Over-limit requests get `429` with `Retry-After`.
 - **Credentials:** the Valkey password comes from the secret store (`core-api/valkey`) for each new connection. Outside local and ci a shared Valkey with TLS is mandatory (config refuses to start without it).
 - **Limits:**
-  - Valkey keeps no persistence, so a Valkey restart refills every bucket.
-  - The per-account failure lockouts of unit 1.3 (`identity`: 5 failures per email, 20 per IP, 5 per MFA session in 15 minutes) are still per instance; moving them to Valkey is planned with organization identities (Phase 2, unit 2.2).
+  - Valkey keeps no persistence, so a Valkey restart refills every bucket and clears every lockout.
   - No `RateLimit-*` headers are sent yet.
+- **Failure lockouts (unit 2.2a):** the platform-admin lockouts of unit 1.3 are now shared through Valkey. There are three, each over a fixed 15-minute window that starts at the first failure: 5 failed passwords per email (`admin-login-email`), 20 per client address (`admin-login-ip`), and 5 failed second factors per admin (`admin-mfa`).
+  - They count failures in fixed windows (`INCR` with `PEXPIRE … NX`) under hashed keys (`lo:<name>:<hash>`), so no email or address is stored in Valkey.
+  - A lockout never falls back to a per-instance count. When Valkey cannot answer the check, sign-in and code verification return `503` with `Retry-After: 1`. When a failure cannot be recorded (for example Valkey out of memory), the answer is also `503`, never a plain "wrong password", so guesses cannot go uncounted.
+  - A success clears the email and second-factor counts.
+  - Tested: failures spread over two instances lock the account on both; 100 concurrent failures are each counted once; windows expire; outage and uncounted failures fail closed. The CI Compose job checks that a lockout survives a core-api restart. A negative control on the pre-change image lost the lockout on restart.
 
 ## Secrets
 

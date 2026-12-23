@@ -2,7 +2,7 @@
 
 Single-page progress tracker. **Updated at the end of every logical unit and every phase** as a mandatory step of the development loop (see `CLAUDE.md` → "Progress tracking"). Detailed per-capability status: `docs/IMPLEMENTATION_STATUS.md`.
 
-Last updated: 2026-12-23 · Current phase: **Phase 2 (Administration)** · Next: **unit 2.2 (organization identities)**
+Last updated: 2026-12-23 · Current phase: **Phase 2 (Administration)** · Next: **unit 2.2b (organization accounts and sign-in)**
 
 ## Phase overview
 
@@ -29,7 +29,9 @@ Phase 2 units (provisional, from `docs/ROADMAP.md`; refined as each starts):
 | Unit | Scope | Status |
 |------|-------|--------|
 | 2.1 | OpenAPI contract for the platform API, checked against the router | Complete (pushed) |
-| 2.2 | Organization identities in the tenant database; shared failure lockouts | Next |
+| 2.2a | Failure lockouts shared through Valkey | Complete (pushed) |
+| 2.2b | Organization accounts, sign-in and sessions | Next |
+| 2.2c | Organization MFA | Not started |
 | 2.3 | Memberships, organization roles, org-realm authorization | Not started |
 | 2.4 | Invitations and the first owner | Not started |
 | 2.5 | Tenant audit chain | Not started |
@@ -237,4 +239,17 @@ Resolved: D-4 identity built in-house on vetted libraries (owner, 2026-12-22; AD
 - CI: the `docs` job lints the contract with Redocly CLI 2.98.0 (`recommended-strict`).
 - Verified: 6 of 7 drift mutants killed (the survivor is equivalent: the enforcer answers 401 without a principal); lint exits 1 on a broken document; full suite passes.
 - Limit: response bodies are documented but not yet checked against handlers (with the generated client, unit 2.10).
+
+### 2026-12-23 — Unit 2.2a Shared failure lockouts
+
+- Unit 2.2 split into 2.2a (shared lockouts), 2.2b (organization accounts, sign-in and sessions) and 2.2c (organization MFA); ROADMAP updated.
+- `internal/ratelimit`: new `Lockout` with `Blocked`, `Fail` and `Reset`. Valkey keeps fixed-window counts (`INCR` + `PEXPIRE NX`) under hashed `lo:` keys. A lockout never falls back to a per-instance count; without Valkey (local and ci) it uses an in-process store that fails closed when full.
+- `internal/identity`: the 3 platform-admin lockouts now go through the shared limiter; `FailureLimiter` removed. If a lockout cannot be checked, or a failure cannot be counted, the answer is 503 with `Retry-After: 1`, never 401.
+- CI Compose step: lock an account, restart core-api, the lockout still holds.
+- Contract fix: passkey routes document 404 when passkeys are not configured.
+- Verified:
+  - 13 new tests; full suite passes on Windows;
+  - mutation testing: 24/24 killed after 3 tests were added;
+  - local negative control: the pre-change image loses the lockout on restart.
+- Environment: the Windows host's commit memory is nearly exhausted (about 900 MB free of 65 GB). The WSL VM crashed on every local race test and image build, so Linux `-race` and the live restart check rely on CI for this unit.
 

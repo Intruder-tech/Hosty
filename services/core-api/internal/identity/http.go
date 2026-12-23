@@ -13,6 +13,7 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/Intruder-tech/Hosty/services/core-api/internal/httpserver"
+	"github.com/Intruder-tech/Hosty/services/core-api/internal/ratelimit"
 )
 
 // CookieName is the platform-admin session cookie. The __Host- prefix makes
@@ -173,6 +174,8 @@ func (s *Service) handleLogin(w http.ResponseWriter, r *http.Request) {
 
 	tok, ses, err := s.Login(r.Context(), req.Email, req.Password, clientIP(r), r.UserAgent())
 	switch {
+	case writeUnavailable(w, r, err):
+		return
 	case errors.Is(err, ErrThrottled):
 		w.Header().Set("Retry-After", "900")
 		httpserver.WriteProblem(w, r, http.StatusTooManyRequests, "too many failed attempts; try again later")
@@ -286,4 +289,15 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(v)
+}
+
+// writeUnavailable answers 503 with Retry-After 1 when a failure lockout
+// could not be checked or counted, and reports whether it did.
+func writeUnavailable(w http.ResponseWriter, r *http.Request, err error) bool {
+	if !errors.Is(err, ratelimit.ErrUnavailable) {
+		return false
+	}
+	w.Header().Set("Retry-After", "1")
+	httpserver.WriteProblem(w, r, http.StatusServiceUnavailable, "temporarily unavailable")
+	return true
 }

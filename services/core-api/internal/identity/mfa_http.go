@@ -110,7 +110,7 @@ func (s *Service) handleRecoveryRegenerate(w http.ResponseWriter, r *http.Reques
 // writeMFAError maps service errors. A wrong code leaves the session valid,
 // so it is reported as 401 without clearing the cookie.
 func (s *Service) writeMFAError(w http.ResponseWriter, r *http.Request, err error) {
-	if writePasskeyError(w, r, err) {
+	if writeUnavailable(w, r, err) || writePasskeyError(w, r, err) {
 		return
 	}
 	switch {

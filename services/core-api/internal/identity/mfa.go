@@ -229,7 +229,7 @@ func (s *Service) checkTOTP(ctx context.Context, ses Session, code string) error
 	if !accepted {
 		return s.mfaFail(ctx, ses, "replayed_code")
 	}
-	s.byMFA.Reset(mfaKey(ses))
+	s.resetLockout(ctx, mfaLockout, ses.AdminID)
 	return nil
 }
 
@@ -266,7 +266,7 @@ func (s *Service) stepUp(ctx context.Context, ses Session, ip netip.Addr, ua, fa
 	case err != nil:
 		return MFAResult{}, fmt.Errorf("identity: step up session: %w", err)
 	}
-	s.byMFA.Reset(mfaKey(ses))
+	s.resetLockout(ctx, mfaLockout, ses.AdminID)
 	newSes.Email, newSes.MFAEnrolled = ses.Email, true
 	return MFAResult{Token: tok, Session: newSes}, nil
 }
@@ -284,19 +284,22 @@ func (s *Service) newRecoveryCodeSet(adminID string) ([]string, [][]byte, error)
 	return codes, hashes, nil
 }
 
-func mfaKey(ses Session) string { return "mfa:" + ses.AdminID }
-
 func (s *Service) mfaThrottled(ctx context.Context, ses Session) error {
-	if s.byMFA.Blocked(mfaKey(ses)) {
+	err := s.throttled(ctx, lockCheck{mfaLockout, ses.AdminID})
+	if errors.Is(err, ErrThrottled) {
 		s.logger.WarnContext(ctx, "mfa verification throttled", "admin_id", ses.AdminID, "session_id", ses.ID)
-		return ErrThrottled
 	}
-	return nil
+	return err
 }
 
+// mfaFail counts a failed second factor. A failure that cannot be counted is
+// reported as unavailable rather than as a wrong code.
 func (s *Service) mfaFail(ctx context.Context, ses Session, reason string) error {
-	s.byMFA.Fail(mfaKey(ses))
+	counted := s.limits.Fail(ctx, mfaLockout, ses.AdminID)
 	s.logger.InfoContext(ctx, "mfa verification failed", "admin_id", ses.AdminID, "session_id", ses.ID, "reason", reason)
 	s.record(ctx, adminEvent(ses, "identity.mfa.failed", audit.Failure, netip.Addr{}, map[string]string{"reason": reason}))
+	if counted != nil {
+		return fmt.Errorf("identity: count failed code: %w", counted)
+	}
 	return ErrInvalidCode
 }

@@ -311,12 +311,12 @@ func TestMFAThrottling(t *testing.T) {
 	e := newEnv(t)
 	e.loginMFA()
 	pending := e.login(adminPassword)
-	for range mfaFailures {
+	for range mfaLockout.Max {
 		e.post("/platform/v1/auth/mfa/totp/verify", codeBody(e.wrongCode()), pending)
 	}
 	resp := e.post("/platform/v1/auth/mfa/totp/verify", codeBody(e.code()), pending)
 	if resp.StatusCode != http.StatusTooManyRequests || resp.Header.Get("Retry-After") == "" {
-		t.Fatalf("want 429 after %d failures, got %d", mfaFailures, resp.StatusCode)
+		t.Fatalf("want 429 after %d failures, got %d", mfaLockout.Max, resp.StatusCode)
 	}
 }
 
