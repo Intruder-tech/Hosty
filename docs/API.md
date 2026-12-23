@@ -60,6 +60,16 @@ Status: conventions **Proposed**; the endpoints in the registry below are implem
 | `GET /platform/v1/audit/head` | Validated (unit 1.6) | Requires `aal` 2 and `platform.audit_log.read`. `200 {"seq","hash"}`: the chain head, to record as an external anchor for `core-api audit verify -anchor <seq>:<hash>` |
 | `GET /readyz` | Validated (units 1.1, 1.2) | Checks: `control_plane_db` (pool ping). `200` when all checks pass; `503 {"status":"fail","checks":{name:"fail"}}` on failure or `{"status":"draining"}` during shutdown. Check errors are logged, never returned |
 
+Organization sign-in (unit 2.2c), under `/org/v1/auth`:
+
+| Endpoint | Status | Notes |
+|----------|--------|-------|
+| `POST /org/v1/auth/login` | Validated (unit 2.2c) | Body `{"organization","email","password"}`: `organization` is the slug (unknown fields, trailing data → `400`). `200` returns `{"user":{"id"},"organization":{"id","slug"},"session":{"id","aal","expires_at"}}` and sets cookie `__Host-hosty_org_session` (`Secure; HttpOnly; SameSite=Strict; Path=/`, no `Domain`, `Max-Age` = absolute lifetime). Unknown organization, unknown account, wrong password and disabled account all return the same `401`. `429` with `Retry-After` when throttled; `503` with `Retry-After: 1` when the attempt cannot be checked or counted, and `503` when the organization's database is unavailable |
+| `GET /org/v1/auth/session` | Validated (unit 2.2c) | Current organization session; slides the idle expiry. `401` (and cookie cleared) when missing, revoked, expired, or when the organization is no longer active |
+| `POST /org/v1/auth/logout` | Validated (unit 2.2c) | Revokes the current session; `204`, cookie cleared |
+
+The same no-store, `415` and `403` cross-site rules as the platform auth routes apply. Rate limits use the `auth` rule (fail closed).
+
 Platform auth routes (unit 1.3) also send `Cache-Control: no-store`, and every non-GET request must be `Content-Type: application/json` (`415` otherwise) and must not carry `Sec-Fetch-Site: cross-site` or `same-site` (`403`). JSON content types force a CORS preflight, which core-api never approves, so cross-origin scripts cannot call these routes; `SameSite=Strict` stops cross-site form posts.
 
 MFA routes (unit 1.4a) return `401 invalid verification code` for a wrong, malformed or replayed code. The session stays valid and the cookie is kept. `429` with `Retry-After` after 5 failures within 15 minutes per admin. A privileged route reached with an `aal` 1 session returns `403 multi-factor authentication required`; other modules protect their routes with `identity.Service.RequireMFA`.

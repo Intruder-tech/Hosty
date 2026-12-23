@@ -2,7 +2,7 @@
 
 Single-page progress tracker. **Updated at the end of every logical unit and every phase** as a mandatory step of the development loop (see `CLAUDE.md` → "Progress tracking"). Detailed per-capability status: `docs/IMPLEMENTATION_STATUS.md`.
 
-Last updated: 2026-12-24 · Current phase: **Phase 2 (Administration)** · Next: **unit 2.2c (organization accounts and sign-in)**
+Last updated: 2026-12-24 · Current phase: **Phase 2 (Administration)** · Next: **unit 2.2d (organization MFA)**
 
 ## Phase overview
 
@@ -31,8 +31,8 @@ Phase 2 units (provisional, from `docs/ROADMAP.md`; refined as each starts):
 | 2.1 | OpenAPI contract for the platform API, checked against the router | Complete (pushed) |
 | 2.2a | Failure lockouts shared through Valkey | Complete (pushed) |
 | 2.2b | Tenant migration sweep | Complete (pushed) |
-| 2.2c | Organization accounts, sign-in and sessions | Next |
-| 2.2d | Organization MFA | Not started |
+| 2.2c | Organization accounts, sign-in and sessions | Complete (pushed) |
+| 2.2d | Organization MFA | Next |
 | 2.3 | Memberships, organization roles, org-realm authorization | Not started |
 | 2.4 | Invitations and the first owner | Not started |
 | 2.5 | Tenant audit chain (done before 2.2c) | Complete (pushed) |
@@ -274,3 +274,11 @@ Resolved: D-4 identity built in-house on vetted libraries (owner, 2026-12-22; AD
 - Every minute, core-api verifies 50 active chains from their last anchor and anchors each head in the control plane (`tenant_audit_anchors`, migration 00007, append-only). A broken chain is logged and recorded in the platform audit log. `core-api audit verify -org` runs a full verification.
 - Verified: 11 new integration tests and 4 unit tests; full suite passes; mutation testing 19/20 killed (the survivor only affects performance).
 
+### 2026-12-24 — Unit 2.2c Organization accounts, sign-in and sessions
+
+- Unit 2.5 is green in CI (run 51415380982). The compose lockout check needed two fixes after a Valkey restart: wait until failures are counted again, then expect the probe's own lockout key.
+- Organization accounts live in each tenant database (tenant migration 00003); sessions live in the control plane (migration 00008).
+- Sign-in names the organization by slug. Later requests take the organization from the session, which reaches only that organization's database. Suspending an organization ends its sessions.
+- Sign-in uses the same rules as platform-admin sign-in: Argon2id with a shared hasher, failures that look alike, and shared lockouts that fail closed. Sign-ins, failures and sign-outs are recorded in the organization's own audit chain, and a sign-in that cannot be recorded fails.
+- Fixed in passing: a User-Agent with invalid UTF-8 made sign-in fail (both realms).
+- Verified: 10 new integration tests, a unit test and 2 config cases; full suite passes; mutation testing 20/22 killed (2 equivalent); govulncheck clean.

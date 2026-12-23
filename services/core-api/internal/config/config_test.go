@@ -68,7 +68,8 @@ func TestLoadDefaults(t *testing.T) {
 	}
 	if cfg.MaxBodyBytes != 1<<20 || cfg.ShutdownTimeout != 20*time.Second ||
 		cfg.DBMaxConns != 10 || cfg.DBStatementTimeout != 5*time.Second || cfg.ControlPlaneDatabaseURL != testDBURL ||
-		cfg.AdminSessionIdleTimeout != 30*time.Minute || cfg.AdminSessionMaxAge != 12*time.Hour {
+		cfg.AdminSessionIdleTimeout != 30*time.Minute || cfg.AdminSessionMaxAge != 12*time.Hour ||
+		cfg.OrgSessionIdleTimeout != 30*time.Minute || cfg.OrgSessionMaxAge != 12*time.Hour {
 		t.Fatalf("unexpected defaults: %+v", cfg)
 	}
 }
@@ -102,19 +103,21 @@ func TestLoadRejectsInvalid(t *testing.T) {
 		env  map[string]string
 		want string
 	}{
-		"unknown env":     {map[string]string{"CORE_API_ENV": "prod"}, "CORE_API_ENV"},
-		"bad addr":        {map[string]string{"CORE_API_HTTP_ADDR": "8080"}, "CORE_API_HTTP_ADDR"},
-		"bad level":       {map[string]string{"CORE_API_LOG_LEVEL": "loud"}, "CORE_API_LOG_LEVEL"},
-		"body not int":    {map[string]string{"CORE_API_MAX_BODY_BYTES": "1MB"}, "CORE_API_MAX_BODY_BYTES"},
-		"body too small":  {map[string]string{"CORE_API_MAX_BODY_BYTES": "10"}, "CORE_API_MAX_BODY_BYTES"},
-		"bad duration":    {map[string]string{"CORE_API_READ_TIMEOUT": "fast"}, "CORE_API_READ_TIMEOUT"},
-		"zero duration":   {map[string]string{"CORE_API_IDLE_TIMEOUT": "0s"}, "CORE_API_IDLE_TIMEOUT"},
-		"idle too short":  {map[string]string{"CORE_API_ADMIN_SESSION_IDLE_TIMEOUT": "10s"}, "CORE_API_ADMIN_SESSION_IDLE_TIMEOUT"},
-		"max below idle":  {map[string]string{"CORE_API_ADMIN_SESSION_IDLE_TIMEOUT": "45m", "CORE_API_ADMIN_SESSION_MAX_AGE": "30m"}, "CORE_API_ADMIN_SESSION_MAX_AGE"},
-		"max too long":    {map[string]string{"CORE_API_ADMIN_SESSION_MAX_AGE": "48h"}, "CORE_API_ADMIN_SESSION_MAX_AGE"},
-		"mfa key not b64": {map[string]string{"CORE_API_MFA_ENCRYPTION_KEY": "not base64!"}, "CORE_API_MFA_ENCRYPTION_KEY"},
-		"mfa key short":   {map[string]string{"CORE_API_MFA_ENCRYPTION_KEY": "c2hvcnQ="}, "CORE_API_MFA_ENCRYPTION_KEY"},
-		"debug in prod":   {map[string]string{"CORE_API_ENV": "production", "CORE_API_LOG_LEVEL": "debug"}, "debug logging"},
+		"unknown env":        {map[string]string{"CORE_API_ENV": "prod"}, "CORE_API_ENV"},
+		"bad addr":           {map[string]string{"CORE_API_HTTP_ADDR": "8080"}, "CORE_API_HTTP_ADDR"},
+		"bad level":          {map[string]string{"CORE_API_LOG_LEVEL": "loud"}, "CORE_API_LOG_LEVEL"},
+		"body not int":       {map[string]string{"CORE_API_MAX_BODY_BYTES": "1MB"}, "CORE_API_MAX_BODY_BYTES"},
+		"body too small":     {map[string]string{"CORE_API_MAX_BODY_BYTES": "10"}, "CORE_API_MAX_BODY_BYTES"},
+		"bad duration":       {map[string]string{"CORE_API_READ_TIMEOUT": "fast"}, "CORE_API_READ_TIMEOUT"},
+		"zero duration":      {map[string]string{"CORE_API_IDLE_TIMEOUT": "0s"}, "CORE_API_IDLE_TIMEOUT"},
+		"idle too short":     {map[string]string{"CORE_API_ADMIN_SESSION_IDLE_TIMEOUT": "10s"}, "CORE_API_ADMIN_SESSION_IDLE_TIMEOUT"},
+		"max below idle":     {map[string]string{"CORE_API_ADMIN_SESSION_IDLE_TIMEOUT": "45m", "CORE_API_ADMIN_SESSION_MAX_AGE": "30m"}, "CORE_API_ADMIN_SESSION_MAX_AGE"},
+		"max too long":       {map[string]string{"CORE_API_ADMIN_SESSION_MAX_AGE": "48h"}, "CORE_API_ADMIN_SESSION_MAX_AGE"},
+		"org idle too long":  {map[string]string{"CORE_API_ORG_SESSION_IDLE_TIMEOUT": "2h"}, "CORE_API_ORG_SESSION_IDLE_TIMEOUT"},
+		"org max below idle": {map[string]string{"CORE_API_ORG_SESSION_IDLE_TIMEOUT": "45m", "CORE_API_ORG_SESSION_MAX_AGE": "30m"}, "CORE_API_ORG_SESSION_MAX_AGE"},
+		"mfa key not b64":    {map[string]string{"CORE_API_MFA_ENCRYPTION_KEY": "not base64!"}, "CORE_API_MFA_ENCRYPTION_KEY"},
+		"mfa key short":      {map[string]string{"CORE_API_MFA_ENCRYPTION_KEY": "c2hvcnQ="}, "CORE_API_MFA_ENCRYPTION_KEY"},
+		"debug in prod":      {map[string]string{"CORE_API_ENV": "production", "CORE_API_LOG_LEVEL": "debug"}, "debug logging"},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {

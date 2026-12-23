@@ -227,8 +227,12 @@ type lockCheck struct {
 // throttled returns ErrThrottled when one of the lockouts is exhausted, and
 // wraps ratelimit.ErrUnavailable when the store cannot answer.
 func (s *Service) throttled(ctx context.Context, checks ...lockCheck) error {
+	return throttledBy(ctx, s.limits, checks...)
+}
+
+func throttledBy(ctx context.Context, limits Lockouts, checks ...lockCheck) error {
 	for _, c := range checks {
-		blocked, err := s.limits.Blocked(ctx, c.lo, c.key)
+		blocked, err := limits.Blocked(ctx, c.lo, c.key)
 		if err != nil {
 			return fmt.Errorf("identity: lockout check: %w", err)
 		}

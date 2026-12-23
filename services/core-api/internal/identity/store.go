@@ -106,10 +106,7 @@ func insertSession(ctx context.Context, db Execer, sp sessionSpec) (Session, err
 	if sp.ip.IsValid() {
 		ipArg = sp.ip.String()
 	}
-	ua := sp.userAgent
-	if len(ua) > 512 {
-		ua = ua[:512]
-	}
+	ua := clipUserAgent(sp.userAgent)
 	var ses Session
 	err := db.QueryRow(ctx, `
 		INSERT INTO platform_admin_sessions

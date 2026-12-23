@@ -56,6 +56,10 @@ type Config struct {
 	// AdminSessionMaxAge ends it regardless of activity (NIST SP 800-63B).
 	AdminSessionIdleTimeout time.Duration
 	AdminSessionMaxAge      time.Duration
+	// OrgSessionIdleTimeout and OrgSessionMaxAge do the same for
+	// organization sessions.
+	OrgSessionIdleTimeout time.Duration
+	OrgSessionMaxAge      time.Duration
 
 	// MFAEncryptionKey (32 bytes, given base64-encoded) seals TOTP secrets
 	// and keys recovery-code hashes. Required by the server, not by the
@@ -124,6 +128,8 @@ func Load(lookup LookupFunc) (Config, error) {
 
 		AdminSessionIdleTimeout: p.duration("ADMIN_SESSION_IDLE_TIMEOUT", 30*time.Minute),
 		AdminSessionMaxAge:      p.duration("ADMIN_SESSION_MAX_AGE", 12*time.Hour),
+		OrgSessionIdleTimeout:   p.duration("ORG_SESSION_IDLE_TIMEOUT", 30*time.Minute),
+		OrgSessionMaxAge:        p.duration("ORG_SESSION_MAX_AGE", 12*time.Hour),
 	}
 
 	if cfg.ControlPlaneDatabaseURL == "" {
@@ -145,6 +151,9 @@ func Load(lookup LookupFunc) (Config, error) {
 
 	if cfg.AdminSessionIdleTimeout < time.Minute || cfg.AdminSessionIdleTimeout > time.Hour {
 		p.fail("ADMIN_SESSION_IDLE_TIMEOUT", "must be between 1m and 1h")
+	}
+	if cfg.OrgSessionIdleTimeout < time.Minute || cfg.OrgSessionIdleTimeout > time.Hour {
+		p.fail("ORG_SESSION_IDLE_TIMEOUT", "must be between 1m and 1h")
 	}
 	if v, ok := p.raw("MFA_ENCRYPTION_KEY"); ok {
 		key, err := base64.StdEncoding.DecodeString(v)
@@ -189,6 +198,9 @@ func Load(lookup LookupFunc) (Config, error) {
 	}
 	if cfg.AdminSessionMaxAge < cfg.AdminSessionIdleTimeout || cfg.AdminSessionMaxAge > 24*time.Hour {
 		p.fail("ADMIN_SESSION_MAX_AGE", "must be at least the idle timeout and at most 24h")
+	}
+	if cfg.OrgSessionMaxAge < cfg.OrgSessionIdleTimeout || cfg.OrgSessionMaxAge > 24*time.Hour {
+		p.fail("ORG_SESSION_MAX_AGE", "must be at least the idle timeout and at most 24h")
 	}
 
 	switch cfg.Env {

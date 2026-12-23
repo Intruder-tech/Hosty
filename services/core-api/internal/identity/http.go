@@ -36,7 +36,7 @@ func SessionFromContext(ctx context.Context) (Session, bool) {
 // session; everything else requires multi-factor authentication.
 func (s *Service) Routes(r chi.Router) {
 	r.Route("/platform/v1/auth", func(r chi.Router) {
-		r.Use(noStore, s.csrfGuard)
+		r.Use(noStore, csrfGuard)
 		r.Post("/login", s.handleLogin)
 		r.Group(func(r chi.Router) {
 			r.Use(s.RequireSession)
@@ -111,7 +111,7 @@ func (s *Service) RequireSession(next http.Handler) http.Handler {
 // with SameSite=Strict this blocks cross-site form posts and, because JSON
 // content types trigger a CORS preflight that core-api never approves,
 // cross-origin scripts.
-func (s *Service) csrfGuard(next http.Handler) http.Handler {
+func csrfGuard(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet || r.Method == http.MethodHead {
 			next.ServeHTTP(w, r)

@@ -350,6 +350,25 @@ func (s *Service) passkeyFail(ctx context.Context, ses Session, reason string, c
 	return ErrPasskeyRejected
 }
 
+// maxUserAgent bounds the stored User-Agent (sessions' CHECK, in
+// characters).
+const maxUserAgent = 512
+
+// clipUserAgent makes a client's User-Agent storable: valid UTF-8 (a header
+// may carry any bytes, which PostgreSQL would refuse) and at most
+// maxUserAgent bytes, cut on a character boundary.
+func clipUserAgent(ua string) string {
+	ua = strings.ToValidUTF8(ua, "\uFFFD")
+	if len(ua) <= maxUserAgent {
+		return ua
+	}
+	n := maxUserAgent
+	for n > 0 && !utf8.RuneStart(ua[n]) {
+		n--
+	}
+	return ua[:n]
+}
+
 func truncate(s string, n int) string {
 	if len(s) <= n {
 		return s

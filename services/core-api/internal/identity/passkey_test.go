@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/go-webauthn/webauthn/protocol"
 	"github.com/go-webauthn/webauthn/protocol/webauthncbor"
@@ -226,6 +227,21 @@ func TestValidUUID(t *testing.T) {
 	} {
 		if validUUID(s) != want {
 			t.Errorf("validUUID(%q) != %v", s, want)
+		}
+	}
+}
+
+func TestClipUserAgent(t *testing.T) {
+	long := strings.Repeat("a", maxUserAgent-1) + "é" + "tail" // é straddles the limit
+	for name, tc := range map[string]struct{ in, want string }{
+		"short":         {"Mozilla/5.0", "Mozilla/5.0"},
+		"exact":         {strings.Repeat("a", maxUserAgent), strings.Repeat("a", maxUserAgent)},
+		"rune boundary": {long, strings.Repeat("a", maxUserAgent-1)},
+		"invalid utf8":  {"ab\xff\xfecd", "ab\uFFFDcd"},
+	} {
+		got := clipUserAgent(tc.in)
+		if got != tc.want || !utf8.ValidString(got) || len(got) > maxUserAgent {
+			t.Errorf("%s: %q", name, got)
 		}
 	}
 }

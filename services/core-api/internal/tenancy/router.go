@@ -135,6 +135,22 @@ func (r *Router) Acquire(ctx context.Context, p authz.Principal) (*pgxpool.Conn,
 	if err != nil {
 		return nil, err
 	}
+	return r.acquire(ctx, orgID)
+}
+
+// AcquireForSignIn returns a connection to organization orgID's database
+// for sign-in, before any principal exists. The caller names the
+// organization (from the client); the connection may be used only to check
+// credentials stored in that database, which, when they match, establish
+// the principal. It must not be used to read or change anything else.
+func (r *Router) AcquireForSignIn(ctx context.Context, orgID string) (*pgxpool.Conn, error) {
+	if !uuidPattern.MatchString(orgID) {
+		return nil, ErrTenantUnavailable
+	}
+	return r.acquire(ctx, orgID)
+}
+
+func (r *Router) acquire(ctx context.Context, orgID string) (*pgxpool.Conn, error) {
 	for attempt := 0; ; attempt++ {
 		tp, err := r.pool(ctx, orgID)
 		if err != nil {

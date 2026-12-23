@@ -2,7 +2,7 @@ openapi: 3.1.1
 info:
   title: Hosty platform API
   version: 0.1.0
-  summary: Platform-administration API of core-api (platform realm only).
+  summary: Platform-administration API and organization sign-in of core-api.
   description: |
     Served by `services/core-api`. Every route mounted by core-api appears here
     and nothing else does; `internal/app` tests compare this document with the
@@ -10,9 +10,10 @@ info:
 
     Conventions (docs/API.md):
     - Errors are RFC 9457 `application/problem+json` with a `request_id`.
-    - Browser sessions use the `__Host-hosty_admin_session` cookie. State-changing
-      requests to `/platform/v1/auth/*` must be same-origin (`Sec-Fetch-Site`
-      `same-origin`, `none` or absent) and `application/json`.
+    - Platform admins use the `__Host-hosty_admin_session` cookie, organization
+      accounts the `__Host-hosty_org_session` cookie. State-changing requests to
+      `/platform/v1/auth/*` and `/org/v1/auth/*` must be same-origin
+      (`Sec-Fetch-Site` `same-origin`, `none` or absent) and `application/json`.
     - Rate limits per client network: `429` with `Retry-After` when over a
       limit; `503` with `Retry-After: 1` when a fail-closed limit
       (authentication, organization creation) cannot be checked.
@@ -33,6 +34,8 @@ tags:
     description: Tamper-evident platform audit log.
   - name: organizations
     description: Organization lifecycle and tenant provisioning.
+  - name: org-auth
+    description: Organization account sign-in and sessions.
 security:
   - adminSession: []
 paths:
@@ -667,6 +670,80 @@ paths:
         "409": { $ref: "#/components/responses/Conflict" }
         "429": { $ref: "#/components/responses/TooManyRequests" }
         "503": { $ref: "#/components/responses/Unavailable" }
+  /org/v1/auth/login:
+    post:
+      tags: [org-auth]
+      operationId: orgLogin
+      summary: Sign in to an organization
+      description: |
+        Checks the password of an account in the named organization (its slug)
+        and opens a session in that organization (`aal` 1). The organization of
+        every later request comes from the session. Unknown organization,
+        unknown account, wrong password and disabled account return the same
+        401. Lockouts: 5 failures per organization and email, 20 per client
+        address, in 15 minutes.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [organization, email, password]
+              properties:
+                organization: { type: string, description: Organization slug. }
+                email: { type: string }
+                password: { type: string }
+      responses:
+        "200":
+          description: Signed in; sets the organization session cookie.
+          headers:
+            Set-Cookie:
+              $ref: "#/components/headers/OrgSessionCookie"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OrgSessionInfo"
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/CrossSite" }
+        "415": { $ref: "#/components/responses/NotJSON" }
+        "429": { $ref: "#/components/responses/TooManyRequests" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+  /org/v1/auth/session:
+    get:
+      tags: [org-auth]
+      operationId: orgGetSession
+      summary: Current organization session
+      description: Slides the idle expiry. 401 clears the cookie, also when the organization is no longer active.
+      security:
+        - orgSession: []
+      responses:
+        "200":
+          description: The current session.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OrgSessionInfo"
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "429": { $ref: "#/components/responses/TooManyRequests" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+  /org/v1/auth/logout:
+    post:
+      tags: [org-auth]
+      operationId: orgLogout
+      summary: Revoke the current organization session
+      description: Clears the cookie.
+      security:
+        - orgSession: []
+      responses:
+        "204": { description: Signed out. }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/CrossSite" }
+        "415": { $ref: "#/components/responses/NotJSON" }
+        "429": { $ref: "#/components/responses/TooManyRequests" }
+        "503": { $ref: "#/components/responses/Unavailable" }
 
 components:
   securitySchemes:
@@ -675,6 +752,11 @@ components:
       in: cookie
       name: __Host-hosty_admin_session
       description: Platform-admin session token (HttpOnly, Secure, SameSite=Strict). Most routes require `aal` 2.
+    orgSession:
+      type: apiKey
+      in: cookie
+      name: __Host-hosty_org_session
+      description: Organization session token (HttpOnly, Secure, SameSite=Strict), bound to one organization.
   parameters:
     Limit:
       name: limit
@@ -689,6 +771,9 @@ components:
   headers:
     SessionCookie:
       description: "`__Host-hosty_admin_session` (Secure; HttpOnly; SameSite=Strict; Path=/)."
+      schema: { type: string }
+    OrgSessionCookie:
+      description: "`__Host-hosty_org_session` (Secure; HttpOnly; SameSite=Strict; Path=/)."
       schema: { type: string }
     RetryAfter:
       description: Seconds until a retry can succeed.
@@ -799,6 +884,28 @@ components:
             id: { type: string }
             aal: { type: integer, enum: [1, 2] }
             mfa_required: { type: boolean }
+            expires_at: { type: string, format: date-time }
+    OrgSessionInfo:
+      type: object
+      required: [user, organization, session]
+      properties:
+        user:
+          type: object
+          required: [id]
+          properties:
+            id: { type: string, format: uuid }
+        organization:
+          type: object
+          required: [id, slug]
+          properties:
+            id: { type: string, format: uuid }
+            slug: { type: string }
+        session:
+          type: object
+          required: [id, aal, expires_at]
+          properties:
+            id: { type: string, format: uuid }
+            aal: { type: integer, enum: [1, 2] }
             expires_at: { type: string, format: date-time }
     StepUpResult:
       description: The new `aal` 2 session, plus recovery codes when they were just issued or consumed.

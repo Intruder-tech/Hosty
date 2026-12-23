@@ -66,21 +66,8 @@ func Run(ctx context.Context, cfg config.Config, logger *slog.Logger) error {
 	go plat.recorder.LogAnchors(ctx, pool, auditAnchorInterval)
 	if plat.prov != nil {
 		go plat.prov.Run(ctx, provisionInterval)
-		// Organization-realm routes (Phase 2) take their database
-		// connections from the router; it is started here so its
-		// configuration is checked at startup.
-		// Tenants are served only once the sweep has brought their schema
-		// to the version this binary ships.
-		router, err := tenancy.NewRouter(plat.orgs, tenancy.RouterOptions{
-			Cluster:      tenancy.Cluster{Name: tenantCluster, URL: cfg.TenantClusterURL},
-			Secrets:      creds.store,
-			MinMigration: plat.prov.Latest(),
-		}, logger)
-		if err != nil {
-			return err
-		}
-		go router.Run(ctx, routerSweepInterval)
-		go router.RunAnchors(ctx, tenantAnchorInterval, tenantAnchorBatch)
+		go plat.router.Run(ctx, routerSweepInterval)
+		go plat.router.RunAnchors(ctx, tenantAnchorInterval, tenantAnchorBatch)
 	}
 
 	ln, err := net.Listen("tcp", cfg.HTTPAddr)
@@ -97,6 +84,7 @@ type platform struct {
 	recorder *audit.Recorder
 	orgs     *tenancy.Store
 	prov     *tenancy.Provisioner // nil without a tenant cluster
+	router   *tenancy.Router      // nil without a tenant cluster
 	close    func()
 }
 
@@ -137,6 +125,42 @@ func newPlatform(ctx context.Context, cfg config.Config, creds credentials, pool
 	if err != nil {
 		return platform{}, err
 	}
+	// Organization routes take tenant connections from the router. Tenants
+	// are served only once the sweep has brought their schema to the
+	// version this binary ships.
+	var router *tenancy.Router
+	var tenants identity.TenantConnector = noTenants{}
+	if prov != nil {
+		router, err = tenancy.NewRouter(orgs, tenancy.RouterOptions{
+			Cluster:      tenancy.Cluster{Name: tenantCluster, URL: cfg.TenantClusterURL},
+			Secrets:      creds.store,
+			MinMigration: prov.Latest(),
+		}, logger)
+		if err != nil {
+			return platform{}, err
+		}
+		tenants = router
+	}
+	closeAll := func() {
+		if router != nil {
+			router.Close()
+		}
+		closeLimits()
+	}
+	defer func() {
+		if err != nil && router != nil {
+			router.Close()
+		}
+	}()
+	orgIDs, err := identity.NewOrgService(ctx, pool, tenants, identity.OrgOptions{
+		IdleTimeout: cfg.OrgSessionIdleTimeout,
+		MaxAge:      cfg.OrgSessionMaxAge,
+		Hasher:      ids.Hasher(),
+		Limits:      limits,
+	}, logger)
+	if err != nil {
+		return platform{}, err
+	}
 	orgCreateLimit := limits.Middleware(orgCreateRule, ratelimit.ClientNetwork)
 	createOrg := enforcer.Require(authz.PlatformOrganizationsCreate, nil)
 	mount := func(r chi.Router) {
@@ -145,6 +169,7 @@ func newPlatform(ctx context.Context, cfg config.Config, creds credentials, pool
 			r.Group(func(r chi.Router) {
 				r.Use(limits.Middleware(authRule, ratelimit.ClientNetwork))
 				ids.Routes(r)
+				orgIDs.Routes(r)
 			})
 			enforcer.Routes(r, ids.RequireMFA)
 			audit.Routes(r, ids.RequireMFA, enforcer.Require(authz.PlatformAuditLogRead, nil), pool, logger)
@@ -155,7 +180,19 @@ func newPlatform(ctx context.Context, cfg config.Config, creds credentials, pool
 			}, orgs, prov, platformActor, logger)
 		})
 	}
-	return platform{mount: mount, recorder: recorder, orgs: orgs, prov: prov, close: closeLimits}, nil
+	return platform{mount: mount, recorder: recorder, orgs: orgs, prov: prov, router: router, close: closeAll}, nil
+}
+
+// noTenants answers for a server without a tenant cluster: no organization
+// database is reachable.
+type noTenants struct{}
+
+func (noTenants) AcquireForSignIn(context.Context, string) (*pgxpool.Conn, error) {
+	return nil, tenancy.ErrTenantUnavailable
+}
+
+func (noTenants) Acquire(context.Context, authz.Principal) (*pgxpool.Conn, error) {
+	return nil, tenancy.ErrTenantUnavailable
 }
 
 // Serve serves on ln until ctx is cancelled, then marks readiness as draining
