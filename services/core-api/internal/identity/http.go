@@ -31,6 +31,8 @@ func SessionFromContext(ctx context.Context) (Session, bool) {
 }
 
 // Routes mounts the platform-admin authentication API under /platform/v1/auth.
+// Only the routes needed to finish signing in accept a password-only (aal 1)
+// session; everything else requires multi-factor authentication.
 func (s *Service) Routes(r chi.Router) {
 	r.Route("/platform/v1/auth", func(r chi.Router) {
 		r.Use(noStore, s.csrfGuard)
@@ -39,12 +41,43 @@ func (s *Service) Routes(r chi.Router) {
 			r.Use(s.RequireSession)
 			r.Get("/session", s.handleSession)
 			r.Post("/logout", s.handleLogout)
-			r.Post("/logout-all", s.handleLogoutAll)
+			r.Post("/mfa/totp/enrollment", s.handleTOTPEnroll)
+			r.Post("/mfa/totp/enrollment/confirm", s.handleTOTPConfirm)
+			r.Post("/mfa/totp/verify", s.handleTOTPVerify)
+			r.Post("/mfa/recovery-codes/verify", s.handleRecoveryVerify)
+			r.Group(func(r chi.Router) {
+				r.Use(requireAAL2)
+				r.Post("/logout-all", s.handleLogoutAll)
+				r.Post("/mfa/recovery-codes", s.handleRecoveryRegenerate)
+			})
 		})
 	})
 }
 
-// RequireSession rejects requests without a live platform-admin session.
+// RequireMFA admits only live sessions that completed multi-factor
+// authentication (aal 2). It is the middleware for every privileged route.
+func (s *Service) RequireMFA(next http.Handler) http.Handler {
+	return s.RequireSession(requireAAL2(next))
+}
+
+// requireAAL2 must run after RequireSession.
+func requireAAL2(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ses, ok := SessionFromContext(r.Context())
+		if !ok {
+			httpserver.WriteProblem(w, r, http.StatusUnauthorized, "authentication required")
+			return
+		}
+		if ses.AAL < 2 {
+			httpserver.WriteProblem(w, r, http.StatusForbidden, "multi-factor authentication required")
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// RequireSession rejects requests without a live platform-admin session of
+// any assurance level. Use RequireMFA for privileged routes.
 func (s *Service) RequireSession(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		c, err := r.Cookie(CookieName)
@@ -98,14 +131,16 @@ type loginRequest struct {
 }
 
 type adminView struct {
-	ID    string `json:"id"`
-	Email string `json:"email"`
+	ID          string `json:"id"`
+	Email       string `json:"email"`
+	MFAEnrolled bool   `json:"mfa_enrolled"`
 }
 
 type sessionView struct {
-	ID        string    `json:"id"`
-	AAL       int       `json:"aal"`
-	ExpiresAt time.Time `json:"expires_at"`
+	ID          string    `json:"id"`
+	AAL         int       `json:"aal"`
+	MFARequired bool      `json:"mfa_required"`
+	ExpiresAt   time.Time `json:"expires_at"`
 }
 
 type sessionResponse struct {
@@ -115,8 +150,8 @@ type sessionResponse struct {
 
 func view(ses Session) sessionResponse {
 	return sessionResponse{
-		Admin:   adminView{ID: ses.AdminID, Email: ses.Email},
-		Session: sessionView{ID: ses.ID, AAL: ses.AAL, ExpiresAt: ses.ExpiresAt.UTC()},
+		Admin:   adminView{ID: ses.AdminID, Email: ses.Email, MFAEnrolled: ses.MFAEnrolled},
+		Session: sessionView{ID: ses.ID, AAL: ses.AAL, MFARequired: ses.AAL < 2, ExpiresAt: ses.ExpiresAt.UTC()},
 	}
 }
 
@@ -146,6 +181,11 @@ func (s *Service) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	setSessionCookie(w, tok, ses)
+	writeJSON(w, http.StatusOK, view(ses))
+}
+
+func setSessionCookie(w http.ResponseWriter, tok string, ses Session) {
 	http.SetCookie(w, &http.Cookie{
 		Name:     CookieName,
 		Value:    tok,
@@ -155,11 +195,20 @@ func (s *Service) handleLogin(w http.ResponseWriter, r *http.Request) {
 		HttpOnly: true,
 		SameSite: http.SameSiteStrictMode,
 	})
-	writeJSON(w, http.StatusOK, view(ses))
 }
 
 func (s *Service) handleSession(w http.ResponseWriter, r *http.Request) {
 	ses, _ := SessionFromContext(r.Context())
+	ses.MFAEnrolled = ses.AAL >= 2
+	if !ses.MFAEnrolled {
+		enrolled, err := s.MFAEnrolled(r.Context(), ses.AdminID)
+		if err != nil {
+			s.logger.ErrorContext(r.Context(), "mfa status lookup failed", "error", err.Error())
+			httpserver.WriteProblem(w, r, http.StatusServiceUnavailable, "")
+			return
+		}
+		ses.MFAEnrolled = enrolled
+	}
 	writeJSON(w, http.StatusOK, view(ses))
 }
 

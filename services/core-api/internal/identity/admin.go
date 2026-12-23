@@ -94,6 +94,37 @@ func SetAdminStatus(ctx context.Context, db Execer, email string, active bool) e
 		`UPDATE platform_admins SET status = $2, updated_at = now() WHERE email = $1 RETURNING id`, status)
 }
 
+// Beginner is satisfied by *pgx.Conn and *pgxpool.Pool.
+type Beginner interface {
+	Begin(ctx context.Context) (pgx.Tx, error)
+}
+
+// ResetAdminMFA removes the admin's authenticator and recovery codes and
+// revokes every session, so the admin must sign in and enroll again. Use it
+// when an authenticator is lost; verify the admin's identity out of band first.
+func ResetAdminMFA(ctx context.Context, db Beginner, email string) error {
+	return pgx.BeginFunc(ctx, db, func(tx pgx.Tx) error {
+		var id string
+		err := tx.QueryRow(ctx, `SELECT id FROM platform_admins WHERE email = $1 FOR UPDATE`, NormalizeEmail(email)).Scan(&id)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrAdminNotFound
+		}
+		if err != nil {
+			return fmt.Errorf("identity: find admin: %w", err)
+		}
+		for _, stmt := range []string{
+			`DELETE FROM platform_admin_totp WHERE admin_id = $1`,
+			`DELETE FROM platform_admin_recovery_codes WHERE admin_id = $1`,
+			`UPDATE platform_admin_sessions SET revoked_at = now() WHERE admin_id = $1 AND revoked_at IS NULL`,
+		} {
+			if _, err := tx.Exec(ctx, stmt, id); err != nil {
+				return fmt.Errorf("identity: reset mfa: %w", err)
+			}
+		}
+		return nil
+	})
+}
+
 func updateAndRevoke(ctx context.Context, db Execer, email, update string, arg string) error {
 	var id string
 	err := db.QueryRow(ctx, update, NormalizeEmail(email), arg).Scan(&id)

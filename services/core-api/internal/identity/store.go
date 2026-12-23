@@ -59,6 +59,9 @@ type Session struct {
 	Email     string
 	AAL       int
 	ExpiresAt time.Time
+	// MFAEnrolled is set by Login and the session endpoint; Authenticate
+	// leaves it false.
+	MFAEnrolled bool
 }
 
 // store holds the runtime-role queries. Every statement here must be allowed
@@ -84,31 +87,69 @@ func (s store) updatePasswordHash(ctx context.Context, adminID, hash string) err
 	return err
 }
 
-// createSession inserts a session and records the login. Expiry uses database
-// time so every instance agrees on it.
-func (s store) createSession(ctx context.Context, adminID string, tokenHash []byte, aal int,
-	idle, maxAge time.Duration, ip netip.Addr, userAgent string) (Session, error) {
+// sessionSpec describes a session to insert.
+type sessionSpec struct {
+	adminID   string
+	tokenHash []byte
+	aal       int
+	idle      time.Duration
+	maxAge    time.Duration
+	ip        netip.Addr
+	userAgent string
+}
+
+// insertSession adds a session. Expiry uses database time so every instance
+// agrees on it.
+func insertSession(ctx context.Context, db Execer, sp sessionSpec) (Session, error) {
 	var ipArg any
-	if ip.IsValid() {
-		ipArg = ip.String()
+	if sp.ip.IsValid() {
+		ipArg = sp.ip.String()
 	}
-	if len(userAgent) > 512 {
-		userAgent = userAgent[:512]
+	ua := sp.userAgent
+	if len(ua) > 512 {
+		ua = ua[:512]
 	}
 	var ses Session
-	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		if err := tx.QueryRow(ctx, `
-			INSERT INTO platform_admin_sessions
-			    (admin_id, token_hash, aal, idle_expires_at, expires_at, client_ip, user_agent)
-			VALUES ($1, $2, $3, now() + make_interval(secs => $4), now() + make_interval(secs => $5), $6::inet, NULLIF($7, ''))
-			RETURNING id::text, admin_id::text, aal, expires_at`,
-			adminID, tokenHash, aal, idle.Seconds(), maxAge.Seconds(), ipArg, userAgent).
-			Scan(&ses.ID, &ses.AdminID, &ses.AAL, &ses.ExpiresAt); err != nil {
-			return err
-		}
-		_, err := tx.Exec(ctx, `UPDATE platform_admins SET last_login_at = now() WHERE id = $1`, adminID)
-		return err
-	})
+	err := db.QueryRow(ctx, `
+		INSERT INTO platform_admin_sessions
+		    (admin_id, token_hash, aal, idle_expires_at, expires_at, client_ip, user_agent)
+		VALUES ($1, $2, $3, now() + make_interval(secs => $4), now() + make_interval(secs => $5), $6::inet, NULLIF($7, ''))
+		RETURNING id::text, admin_id::text, aal, expires_at`,
+		sp.adminID, sp.tokenHash, sp.aal, sp.idle.Seconds(), sp.maxAge.Seconds(), ipArg, ua).
+		Scan(&ses.ID, &ses.AdminID, &ses.AAL, &ses.ExpiresAt)
+	return ses, err
+}
+
+// createSession opens a password-only (aal 1) session.
+func (s store) createSession(ctx context.Context, sp sessionSpec) (Session, error) {
+	sp.aal = 1
+	return insertSession(ctx, s.pool, sp)
+}
+
+// stepUpSession replaces a live session with a new aal 2 session and records
+// the completed sign-in. The old token stops working, so a token observed
+// before multi-factor verification is worthless afterwards.
+func stepUpSession(ctx context.Context, tx Execer, oldID string, sp sessionSpec) (Session, error) {
+	var adminID string
+	err := tx.QueryRow(ctx, `
+		UPDATE platform_admin_sessions SET revoked_at = now()
+		 WHERE id = $1 AND revoked_at IS NULL AND expires_at > now()
+		RETURNING admin_id::text`, oldID).Scan(&adminID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Session{}, errNoRows
+	}
+	if err != nil {
+		return Session{}, err
+	}
+	if adminID != sp.adminID {
+		return Session{}, errors.New("identity: session belongs to another admin")
+	}
+	sp.aal = 2
+	ses, err := insertSession(ctx, tx, sp)
+	if err != nil {
+		return Session{}, err
+	}
+	_, err = tx.Exec(ctx, `UPDATE platform_admins SET last_login_at = now() WHERE id = $1`, sp.adminID)
 	return ses, err
 }
 

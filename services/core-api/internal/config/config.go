@@ -4,6 +4,7 @@
 package config
 
 import (
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -50,7 +51,15 @@ type Config struct {
 	// AdminSessionMaxAge ends it regardless of activity (NIST SP 800-63B).
 	AdminSessionIdleTimeout time.Duration
 	AdminSessionMaxAge      time.Duration
+
+	// MFAEncryptionKey (32 bytes, given base64-encoded) seals TOTP secrets
+	// and keys recovery-code hashes. Required by the server, not by the
+	// migrate and admin commands. Secret: never log it.
+	MFAEncryptionKey []byte
 }
+
+// mfaKeyLen is the decoded length of CORE_API_MFA_ENCRYPTION_KEY.
+const mfaKeyLen = 32
 
 // LookupFunc returns the value of an environment variable and whether it is set.
 // os.LookupEnv satisfies it; tests pass a map-backed function.
@@ -102,6 +111,14 @@ func Load(lookup LookupFunc) (Config, error) {
 
 	if cfg.AdminSessionIdleTimeout < time.Minute || cfg.AdminSessionIdleTimeout > time.Hour {
 		p.fail("ADMIN_SESSION_IDLE_TIMEOUT", "must be between 1m and 1h")
+	}
+	if v, ok := p.raw("MFA_ENCRYPTION_KEY"); ok {
+		key, err := base64.StdEncoding.DecodeString(v)
+		if err != nil || len(key) != mfaKeyLen {
+			p.fail("MFA_ENCRYPTION_KEY", "must be 32 random bytes, base64-encoded (openssl rand -base64 32)")
+		} else {
+			cfg.MFAEncryptionKey = key
+		}
 	}
 	if cfg.AdminSessionMaxAge < cfg.AdminSessionIdleTimeout || cfg.AdminSessionMaxAge > 24*time.Hour {
 		p.fail("ADMIN_SESSION_MAX_AGE", "must be at least the idle timeout and at most 24h")

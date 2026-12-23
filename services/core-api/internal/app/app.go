@@ -30,6 +30,9 @@ func NewLogger(w io.Writer, cfg config.Config) *slog.Logger {
 // ctx is cancelled. The pool connects lazily: an unavailable database makes
 // readiness fail rather than preventing startup.
 func Run(ctx context.Context, cfg config.Config, logger *slog.Logger) error {
+	if len(cfg.MFAEncryptionKey) == 0 {
+		return errors.New("CORE_API_MFA_ENCRYPTION_KEY is required to run the server")
+	}
 	pool, err := database.NewPool(ctx, database.PoolConfig{
 		URL:              cfg.ControlPlaneDatabaseURL,
 		MaxConns:         cfg.DBMaxConns,
@@ -44,6 +47,7 @@ func Run(ctx context.Context, cfg config.Config, logger *slog.Logger) error {
 	ids, err := identity.NewService(ctx, pool, identity.Options{
 		IdleTimeout: cfg.AdminSessionIdleTimeout,
 		MaxAge:      cfg.AdminSessionMaxAge,
+		MFAKey:      cfg.MFAEncryptionKey,
 	}, logger)
 	if err != nil {
 		return err

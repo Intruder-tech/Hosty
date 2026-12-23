@@ -55,7 +55,9 @@ services:
   core-api:
     build:
       context: ../../services/core-api
-    environment: *core-api-env
+    environment:
+      <<: *core-api-env
+      CORE_API_MFA_ENCRYPTION_KEY: ${MFA_ENCRYPTION_KEY:?set in .env}
     ports:
       - "127.0.0.1:8080:8080"
     <<: *hardening

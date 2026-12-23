@@ -17,6 +17,11 @@ var (
 	ErrInvalidCredentials = errors.New("identity: invalid credentials")
 	ErrThrottled          = errors.New("identity: too many failed attempts")
 	ErrUnauthenticated    = errors.New("identity: not authenticated")
+	ErrMFARequired        = errors.New("identity: multi-factor authentication required")
+	ErrMFAEnrolled        = errors.New("identity: an authenticator is already enrolled")
+	ErrMFANotEnrolled     = errors.New("identity: no authenticator enrolled")
+	ErrInvalidCode        = errors.New("identity: invalid verification code")
+	ErrMFALocked          = errors.New("identity: authenticator locked after repeated failures")
 )
 
 // Login throttling (in-process; distributed limits arrive in unit 1.10).
@@ -28,11 +33,25 @@ const (
 	hashConcurrency = 4
 )
 
+// Multi-factor limits. A password-only (aal 1) session exists only to
+// complete MFA, so it is short-lived. TOTP locks after totpLockout
+// consecutive failures (persisted, so restarts do not reset it; NIST SP
+// 800-63B allows at most 100); a recovery code or an operator reset unlocks it.
+const (
+	mfaFailures   = 5
+	totpLockout   = 10
+	pendingIdle   = 5 * time.Minute
+	pendingMaxAge = 10 * time.Minute
+)
+
 // Options configure a Service.
 type Options struct {
 	IdleTimeout time.Duration
 	MaxAge      time.Duration
 	Argon2      Argon2Params // zero value selects DefaultArgon2Params
+	// MFAKey (MFAKeyLen bytes) seals TOTP secrets and keys recovery-code
+	// hashes. Required. Secret: never log it.
+	MFAKey []byte
 }
 
 // Service authenticates platform administrators and manages their sessions.
@@ -41,15 +60,22 @@ type Service struct {
 	hasher    *Hasher
 	byEmail   *FailureLimiter
 	byIP      *FailureLimiter
+	byMFA     *FailureLimiter
+	keys      *mfaKeys
 	dummyHash string
 	opts      Options
 	logger    *slog.Logger
+	now       func() time.Time // TOTP clock; replaced in tests
 }
 
 // NewService builds a Service over the runtime-role pool.
 func NewService(ctx context.Context, pool *pgxpool.Pool, opts Options, logger *slog.Logger) (*Service, error) {
 	if opts.Argon2 == (Argon2Params{}) {
 		opts.Argon2 = DefaultArgon2Params
+	}
+	keys, err := newMFAKeys(opts.MFAKey)
+	if err != nil {
+		return nil, err
 	}
 	h := NewHasher(opts.Argon2, hashConcurrency)
 	// Unknown or disabled accounts are verified against this hash so their
@@ -63,17 +89,21 @@ func NewService(ctx context.Context, pool *pgxpool.Pool, opts Options, logger *s
 		hasher:    h,
 		byEmail:   NewFailureLimiter(emailFailures, loginWindow, limiterMaxKeys),
 		byIP:      NewFailureLimiter(ipFailures, loginWindow, limiterMaxKeys),
+		byMFA:     NewFailureLimiter(mfaFailures, loginWindow, limiterMaxKeys),
+		keys:      keys,
 		dummyHash: dummy,
 		opts:      opts,
 		logger:    logger,
+		now:       time.Now,
 	}, nil
 }
 
 // NormalizeEmail lowercases and trims an address; it does not validate it.
 func NormalizeEmail(email string) string { return strings.ToLower(strings.TrimSpace(email)) }
 
-// Login verifies credentials and opens a session. It returns the session
-// token, which the caller hands to the client and must never log.
+// Login verifies the password and opens a short-lived aal 1 session, which
+// can only be used to enroll or verify a second factor. It returns the
+// session token, which the caller hands to the client and must never log.
 func (s *Service) Login(ctx context.Context, email, password string, ip netip.Addr, userAgent string) (string, Session, error) {
 	email = NormalizeEmail(email)
 	emailKey, ipKey := "email:"+email, "ip:"+ip.String()
@@ -129,13 +159,20 @@ func (s *Service) Login(ctx context.Context, email, password string, ip netip.Ad
 	if err != nil {
 		return "", Session{}, err
 	}
-	ses, err := s.store.createSession(ctx, admin.ID, tokHash, 1, s.opts.IdleTimeout, s.opts.MaxAge, ip, userAgent)
+	ses, err := s.store.createSession(ctx, sessionSpec{
+		adminID: admin.ID, tokenHash: tokHash,
+		idle: min(pendingIdle, s.opts.IdleTimeout), maxAge: min(pendingMaxAge, s.opts.MaxAge),
+		ip: ip, userAgent: userAgent,
+	})
 	if err != nil {
 		return "", Session{}, fmt.Errorf("identity: create session: %w", err)
 	}
 	ses.Email = admin.Email
+	if ses.MFAEnrolled, err = s.MFAEnrolled(ctx, admin.ID); err != nil {
+		return "", Session{}, err
+	}
 	s.byEmail.Reset(emailKey)
-	s.logger.InfoContext(ctx, "platform admin login succeeded", "admin_id", admin.ID, "session_id", ses.ID)
+	s.logger.InfoContext(ctx, "platform admin password accepted; MFA pending", "admin_id", admin.ID, "session_id", ses.ID)
 	return tok, ses, nil
 }
 

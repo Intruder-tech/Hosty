@@ -26,7 +26,8 @@ Docs structure, ADRs, threat model, roadmap, CLAUDE.md, progress.md, docs check 
 | 1.1 | `services/core-api` skeleton: Go module, Chi router, validated env config, `slog` JSON logging, request id, body size limits, server timeouts, graceful shutdown, `/healthz` `/readyz`, unit tests, GitHub Actions CI (vet, test, govulncheck, docs check) | P0 | `go test ./...` passes; invalid config fails startup with clear error; health endpoints tested; CI green |
 | 1.2 | Local PostgreSQL via Compose; control-plane DB connection (`pgx`), migration tool selection (ADR-013), first control-plane migration, readiness check on DB | 1.1, Docker/Postgres available | Migrations apply and re-run idempotently; readiness fails when DB is down |
 | 1.3 | Platform-admin identity: accounts, Argon2id hashing, session create/validate/revoke, login rate limit (in-process first) | 1.2 | Auth tests incl. wrong password, revoked session, timing-safe compare |
-| 1.4 | MFA: TOTP enrollment/verify mandatory for privileged identities; WebAuthn passkeys | 1.3 | Privileged login impossible without MFA (tested) |
+| 1.4a | MFA: TOTP enrollment/verify mandatory for privileged identities; recovery codes; operator reset | 1.3 | Privileged login impossible without MFA (tested) |
+| 1.4b | WebAuthn passkeys as a phishing-resistant second factor | 1.4a | Passkey registration and assertion tested; counter/replay checks |
 | 1.5 | Authorization core: `Authorizer` interface, default-deny RBAC/ABAC evaluator, middleware, permission catalog | 1.3 | Table-driven allow/deny tests; unknown action denied |
 | 1.6 | Tamper-evident audit log (ADR-015) | 1.2 | Tampering with any entry detected by verifier test |
 | 1.7 | Secret store integration (OpenBao dev mode locally) behind a `SecretStore` interface | 1.2 | No credentials in config files; rotation path tested |

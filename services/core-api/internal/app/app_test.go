@@ -5,6 +5,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -65,8 +66,18 @@ func TestRunFailsOnBusyPort(t *testing.T) {
 	defer ln.Close()
 	cfg, _ := config.Load(testEnv)
 	cfg.HTTPAddr = ln.Addr().String()
-	if err := Run(context.Background(), cfg, NewLogger(io.Discard, cfg)); err == nil {
-		t.Fatal("expected listen error on busy port")
+	cfg.MFAEncryptionKey = make([]byte, 32)
+	err = Run(context.Background(), cfg, NewLogger(io.Discard, cfg))
+	if err == nil || !strings.Contains(err.Error(), "listen") {
+		t.Fatalf("expected listen error on busy port, got %v", err)
+	}
+}
+
+func TestRunRequiresMFAKey(t *testing.T) {
+	cfg, _ := config.Load(testEnv)
+	err := Run(context.Background(), cfg, NewLogger(io.Discard, cfg))
+	if err == nil || !strings.Contains(err.Error(), "CORE_API_MFA_ENCRYPTION_KEY") {
+		t.Fatalf("server must refuse to start without the MFA key, got %v", err)
 	}
 }
 

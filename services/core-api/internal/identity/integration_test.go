@@ -2,6 +2,7 @@ package identity
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
@@ -41,6 +42,9 @@ type env struct {
 	admin *pgx.Conn     // schema owner
 	app   *pgxpool.Pool // runtime role
 	h     *Hasher
+
+	clock      time.Time // the service's TOTP clock
+	totpSecret []byte    // set once the test admin enrolled
 }
 
 func testCtx(t *testing.T) context.Context {
@@ -87,7 +91,13 @@ func newEnv(t *testing.T) *env {
 	})
 	t.Cleanup(func() { pool.Close(); _ = owner.Close(context.Background()) })
 
-	ids, err := NewService(ctx, pool, Options{IdleTimeout: 30 * time.Minute, MaxAge: 12 * time.Hour, Argon2: testParams}, discard)
+	mfaKey := make([]byte, MFAKeyLen)
+	if _, err := rand.Read(mfaKey); err != nil {
+		t.Fatal(err)
+	}
+	ids, err := NewService(ctx, pool, Options{
+		IdleTimeout: 30 * time.Minute, MaxAge: 12 * time.Hour, Argon2: testParams, MFAKey: mfaKey,
+	}, discard)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -110,7 +120,9 @@ func newEnv(t *testing.T) *env {
 	})
 	srv := httptest.NewServer(router)
 	t.Cleanup(srv.Close)
-	return &env{t: t, srv: srv, ids: ids, admin: owner, app: pool, h: h}
+	e := &env{t: t, srv: srv, ids: ids, admin: owner, app: pool, h: h, clock: time.Now().Truncate(time.Second)}
+	ids.now = func() time.Time { return e.clock }
+	return e
 }
 
 func (e *env) do(method, path, body, cookie string, hdr ...string) *http.Response {
@@ -195,11 +207,11 @@ func TestLoginIssuesHardenedCookieAndStoresOnlyTokenHash(t *testing.T) {
 	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
 		t.Fatal(err)
 	}
-	if body.Admin.Email != adminEmail || body.Session.AAL != 1 {
+	if body.Admin.Email != adminEmail || body.Session.AAL != 1 || !body.Session.MFARequired || body.Admin.MFAEnrolled {
 		t.Fatalf("unexpected body %+v", body)
 	}
-	if d := time.Until(body.Session.ExpiresAt); d < 11*time.Hour || d > 12*time.Hour+time.Minute {
-		t.Errorf("absolute expiry %v away, want ~12h", d)
+	if d := time.Until(body.Session.ExpiresAt); d < 9*time.Minute || d > 10*time.Minute+time.Minute {
+		t.Errorf("password-only session expires %v away, want ~10m", d)
 	}
 
 	tok := resp.Cookies()[0].Value
@@ -296,7 +308,7 @@ func TestUnauthenticatedRequestsAreRejected(t *testing.T) {
 
 func TestLogoutAndLogoutAll(t *testing.T) {
 	e := newEnv(t)
-	a, b, c := e.login(adminPassword), e.login(adminPassword), e.login(adminPassword)
+	a, b, c := e.login(adminPassword), e.loginMFA(), e.login(adminPassword)
 
 	resp := e.do(http.MethodPost, "/platform/v1/auth/logout", "", a)
 	if resp.StatusCode != http.StatusNoContent || !strings.Contains(resp.Header.Get("Set-Cookie"), "Max-Age=0") {
@@ -332,7 +344,7 @@ func TestSessionExpiry(t *testing.T) {
 		}
 	}
 
-	tok := e.login(adminPassword)
+	tok := e.loginMFA()
 	sum := sha256.Sum256([]byte(tok))
 	if _, err := e.admin.Exec(testCtx(t),
 		`UPDATE platform_admin_sessions SET idle_expires_at = now() + interval '1 minute' WHERE token_hash = $1`, sum[:]); err != nil {

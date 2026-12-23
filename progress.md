@@ -2,7 +2,7 @@
 
 Single-page progress tracker. **Updated at the end of every logical unit and every phase** as a mandatory step of the development loop (see `CLAUDE.md` → "Progress tracking"). Detailed per-capability status: `docs/IMPLEMENTATION_STATUS.md`.
 
-Last updated: 2026-12-22 · Current phase: **Phase 1 in progress** · Next: **unit 1.4 (MFA: TOTP, passkeys)**
+Last updated: 2026-12-23 · Current phase: **Phase 1 in progress** · Next: **unit 1.4b (passkeys / WebAuthn)**
 
 ## Phase overview
 
@@ -31,7 +31,8 @@ Phase 1 units (from `docs/ROADMAP.md`):
 | 1.1 | core-api skeleton, config, logging, health, CI, Docker image + Compose | Complete (pushed) |
 | 1.2 | PostgreSQL + control-plane migrations | Complete (pushed) |
 | 1.3 | Platform-admin authentication + sessions | Complete (pushed) |
-| 1.4 | MFA (TOTP, passkeys) | Next |
+| 1.4a | MFA: TOTP + recovery codes, mandatory for platform admins | Complete (pushed) |
+| 1.4b | Passkeys (WebAuthn) | Next |
 | 1.5 | Authorization core (default deny) | Not started |
 | 1.6 | Tamper-evident audit log | Not started |
 | 1.7 | Secret store integration | Not started |
@@ -97,3 +98,12 @@ Resolved: D-4 identity built in-house on vetted libraries (owner, 2026-12-22; AD
 - `internal/identity`: Argon2id hashing (bounded concurrency, safe-parameter check, rehash on login), in-process login throttling (fails closed when full), server-side sessions (SHA-256 of a 256-bit token, 30 min sliding idle, 12 h absolute, database time), routes `POST /platform/v1/auth/login`, `GET /platform/v1/auth/session`, `POST /platform/v1/auth/logout`, `POST /platform/v1/auth/logout-all` with a `__Host-` cookie, `no-store` and a JSON-only, same-origin guard on state-changing requests. CLI `core-api admin create|set-password|disable|enable` (schema owner, password from stdin; password change and status change revoke sessions). New config `CORE_API_ADMIN_SESSION_IDLE_TIMEOUT`, `CORE_API_ADMIN_SESSION_MAX_AGE`.
 - Verified: unit tests and 10 identity integration tests pass on Windows and with `-race` on Linux (cookie attributes, only token hash stored, identical failures for wrong password, unknown and disabled accounts, CSRF and body validation, logout and logout-all, idle and absolute expiry plus sliding, revocation on password change and disable, throttling `429`, rehash, runtime role denied 7 administrative statements). A mutation that drops the revocation filter fails 2 tests. Live Compose stack: migrate applied version 2, CLI create (duplicate and weak password exit 2), login `200`, session, wrong password `401`, cross-site logout `403`, logout `204` then `401`, DB holds only 32-byte hashes, disabled account `401`, no password or token in logs. govulncheck clean. Test databases and roles cleaned up.
 - Fix during the loop: routes first used `/v1/platform/...`; moved to the documented `/platform/v1/...` base path (`docs/API.md`).
+
+### 2026-12-23 — Unit 1.4a
+
+- Split unit 1.4 into 1.4a (TOTP, recovery codes, mandatory MFA) and 1.4b (passkeys), following the smallest-complete-unit rule; 1.4a alone meets the roadmap exit criterion "privileged login impossible without MFA".
+- Migration `00003`: `platform_admin_totp` (sealed secret, replay marker, persistent failure count) and `platform_admin_recovery_codes` (HMAC hashes). The runtime role gets no DELETE. Triggers block replacing a confirmed secret, rewinding the replay marker and restoring used codes.
+- `internal/identity`: RFC 6238 TOTP on the standard library (no new dependency), AES-256-GCM sealing with HKDF subkeys from `CORE_API_MFA_ENCRYPTION_KEY` (required by the server; Compose passes it only to `core-api`), 10 single-use recovery codes. Password login now yields a 10-minute `aal` 1 session that can only enroll or verify; success rotates to a new `aal` 2 token. `RequireMFA` middleware for privileged routes; `logout-all` needs `aal` 2. Throttling: 5 failures per admin per 15 min (in-process) plus a persistent lockout after 10 consecutive TOTP failures. Routes under `/platform/v1/auth/mfa/`. CLI `core-api admin reset-mfa`.
+- Verified: unit tests (RFC vectors, seal/open tampering, keyed hashes, config key validation, server refuses to start without the key) and 19 identity integration tests pass on Windows and with `-race` on Linux. Mutants that drop the aal 2 gate, the replay check, the lockout check or single use of recovery codes are each caught. Live Compose stack: migrate applied version 3; `aal` 1 `logout-all` `403`; enrollment, wrong code `401`, confirm `200` with 10 codes, pending token revoked; replayed code `401`; recovery code `200` (9 left) and its reuse `401`; `logout-all` at `aal` 2 `204`; DB holds a 49-byte ciphertext without the secret; `reset-mfa` revokes sessions and allows re-enrollment; no password, secret, code or token in logs. govulncheck clean.
+- Fixes during the loop: `TestRunFailsOnBusyPort` would have passed for the wrong reason (missing MFA key) and now asserts the listen error; added the recovery-code trigger after finding that the runtime role could clear `used_at`. Added the missing unit 1.3 row to `docs/IMPLEMENTATION_STATUS.md`.
+- Local environment: appended `MFA_ENCRYPTION_KEY` to the git-ignored `infrastructure/docker/.env`. The e2e runs left disabled `e2e-*@hosty.example` admins in the local dev database only.

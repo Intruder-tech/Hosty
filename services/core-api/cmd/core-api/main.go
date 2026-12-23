@@ -5,9 +5,10 @@
 //	core-api              start the server
 //	core-api healthcheck  probe the local /healthz endpoint (container HEALTHCHECK)
 //	core-api migrate      apply control-plane migrations (schema-owner URL)
-//	core-api admin <create|set-password|disable|enable> -email <address>
+//	core-api admin <create|set-password|disable|enable|reset-mfa> -email <address>
 //	                      manage platform admins (schema-owner URL); create and
-//	                      set-password read the password from the first line of stdin
+//	                      set-password read the password from the first line of stdin;
+//	                      reset-mfa removes the admin's authenticator and recovery codes
 package main
 
 import (
@@ -97,14 +98,14 @@ func runMigrate(ctx context.Context, cfg config.Config, logger *slog.Logger) int
 // process listings.
 func runAdmin(ctx context.Context, cfg config.Config, args []string, stdin io.Reader, logger *slog.Logger) int {
 	if len(args) == 0 {
-		fmt.Fprintln(os.Stderr, "usage: core-api admin <create|set-password|disable|enable> -email <address>")
+		fmt.Fprintln(os.Stderr, "usage: core-api admin <create|set-password|disable|enable|reset-mfa> -email <address>")
 		return 2
 	}
 	action := args[0]
 	fs := flag.NewFlagSet("admin "+action, flag.ContinueOnError)
 	email := fs.String("email", "", "admin email address")
 	if err := fs.Parse(args[1:]); err != nil || *email == "" || fs.NArg() != 0 {
-		fmt.Fprintln(os.Stderr, "usage: core-api admin <create|set-password|disable|enable> -email <address>")
+		fmt.Fprintln(os.Stderr, "usage: core-api admin <create|set-password|disable|enable|reset-mfa> -email <address>")
 		return 2
 	}
 	if cfg.ControlPlaneMigrationURL == "" {
@@ -145,6 +146,10 @@ func runAdmin(ctx context.Context, cfg config.Config, args []string, stdin io.Re
 	case "set-password":
 		if err = identity.SetAdminPassword(ctx, conn, h, *email, password); err == nil {
 			logger.Info("platform admin password set; sessions revoked")
+		}
+	case "reset-mfa":
+		if err = identity.ResetAdminMFA(ctx, conn, *email); err == nil {
+			logger.Info("platform admin MFA reset; sessions revoked")
 		}
 	case "disable", "enable":
 		if err = identity.SetAdminStatus(ctx, conn, *email, action == "enable"); err == nil {
