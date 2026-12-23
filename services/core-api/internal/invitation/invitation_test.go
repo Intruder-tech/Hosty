@@ -291,7 +291,7 @@ func TestOwnerInvitationsSerialize(t *testing.T) {
 	ctx := tenanttest.Ctx(t)
 	org := e.te.Org(t, "acme")
 	var wg sync.WaitGroup
-	for i := range 6 {
+	for i := range 10 { // more than the control-plane (4) and tenant (5) pools
 		wg.Add(1)
 		go func() {
 			defer wg.Done()

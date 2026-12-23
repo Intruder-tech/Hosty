@@ -158,13 +158,8 @@ func (s *Service) IssueOwner(ctx context.Context, orgID, email string, actor ten
 	if err != nil {
 		return Issued{}, err
 	}
-	cpTx, err := s.cp.Begin(ctx)
-	if err != nil {
-		return Issued{}, fmt.Errorf("invitation: begin: %w", err)
-	}
-	defer func() { _ = cpTx.Rollback(context.WithoutCancel(ctx)) }()
 	var status string
-	err = cpTx.QueryRow(ctx, `SELECT status FROM organizations WHERE id = $1`, orgID).Scan(&status)
+	err = s.cp.QueryRow(ctx, `SELECT status FROM organizations WHERE id = $1`, orgID).Scan(&status)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		return Issued{}, tenancy.ErrNotFound
@@ -173,6 +168,9 @@ func (s *Service) IssueOwner(ctx context.Context, orgID, email string, actor ten
 	case status != tenancy.StatusActive:
 		return Issued{}, ErrNotActive
 	}
+	// The tenant connection comes first: acquiring it may itself need a
+	// control-plane connection (the router's status lookup), which a held
+	// control-plane transaction must not starve.
 	tenant, err := s.tenants.AcquireForOnboarding(ctx, orgID)
 	if errors.Is(err, tenancy.ErrTenantUnavailable) {
 		return Issued{}, ErrNotActive
@@ -181,6 +179,11 @@ func (s *Service) IssueOwner(ctx context.Context, orgID, email string, actor ten
 		return Issued{}, fmt.Errorf("invitation: organization database: %w", err)
 	}
 	defer tenant.Release()
+	cpTx, err := s.cp.Begin(ctx)
+	if err != nil {
+		return Issued{}, fmt.Errorf("invitation: begin: %w", err)
+	}
+	defer func() { _ = cpTx.Rollback(context.WithoutCancel(ctx)) }()
 
 	inv := Issued{Email: email, Role: "owner", Token: tok}
 	err = pgx.BeginFunc(ctx, tenant, func(tx pgx.Tx) error {

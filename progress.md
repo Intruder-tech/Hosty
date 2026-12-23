@@ -310,3 +310,4 @@ Resolved: D-4 identity built in-house on vetted libraries (owner, 2026-12-22; AD
 - Accepting an invitation opens a password-only session, so the new owner enrolls MFA at once.
 - Found and fixed during testing: acceptance skipped the minimum password length.
 - Verified: 8 tests, full suite passes, mutation testing 13/14 killed (1 equivalent), govulncheck clean.
+- Follow-up: CI run 51429218789 found a deadlock. Concurrent owner invitations each held a control-plane transaction while the tenant router needed a control-plane connection, and CI's pool is small. Fixed by taking the tenant connection first. The test helper now uses a 4-connection control-plane pool, as on CI.

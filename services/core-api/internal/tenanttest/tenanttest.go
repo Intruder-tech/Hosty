@@ -93,7 +93,14 @@ func New(t *testing.T) *Env {
 	})
 
 	e.CPURL = testdb.WithUser(t, cpAdmin, role, pw)
-	if e.CP, err = pgxpool.New(ctx, e.CPURL); err != nil {
+	// A small pool, as on CI runners, so code that holds a control-plane
+	// connection while waiting for another one deadlocks here too.
+	cpCfg, err := pgxpool.ParseConfig(e.CPURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cpCfg.MaxConns = 4
+	if e.CP, err = pgxpool.NewWithConfig(ctx, cpCfg); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(e.CP.Close)
