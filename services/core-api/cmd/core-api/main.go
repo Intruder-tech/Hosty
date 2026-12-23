@@ -231,7 +231,12 @@ func runAudit(ctx context.Context, cfg config.Config, args []string, out io.Writ
 	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 	defer cancel()
-	conn, err := pgx.Connect(ctx, cfg.ControlPlaneDatabaseURL)
+	cc, err := app.ControlPlaneConnConfig(ctx, cfg)
+	if err != nil {
+		logger.Error("control-plane connection settings unavailable", "error", err.Error())
+		return 1
+	}
+	conn, err := pgx.ConnectConfig(ctx, cc)
 	if err != nil {
 		logger.Error("connect to control plane failed")
 		return 1

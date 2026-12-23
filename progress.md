@@ -2,7 +2,7 @@
 
 Single-page progress tracker. **Updated at the end of every logical unit and every phase** as a mandatory step of the development loop (see `CLAUDE.md` → "Progress tracking"). Detailed per-capability status: `docs/IMPLEMENTATION_STATUS.md`.
 
-Last updated: 2026-12-23 · Current phase: **Phase 1 in progress** · Next: **unit 1.7 (secret store integration)**
+Last updated: 2026-12-23 · Current phase: **Phase 1 in progress** · Next: **unit 1.8 (tenant provisioning)**
 
 ## Phase overview
 
@@ -35,8 +35,8 @@ Phase 1 units (from `docs/ROADMAP.md`):
 | 1.4b | Passkeys (WebAuthn) | Complete (pushed) |
 | 1.5 | Authorization core (default deny) | Complete (pushed) |
 | 1.6 | Tamper-evident audit log | Complete (pushed) |
-| 1.7 | Secret store integration | Next |
-| 1.8 | Tenant provisioning | Not started |
+| 1.7 | Secret store integration | Complete (pushed) |
+| 1.8 | Tenant provisioning | Next |
 | 1.9 | Tenant routing + isolation tests | Not started |
 | 1.10 | Distributed rate limiting | Not started |
 
@@ -52,7 +52,7 @@ Resolved: B-1 remote authorized (`https://github.com/Intruder-tech/Hosty.git`, `
 
 | # | Decision | Needed by |
 |---|----------|-----------|
-| D-1 | Approve proposed ADR-011..016 (`docs/DECISIONS.md`) | Unit 1.1 |
+| D-1 | Approve proposed ADR-011..016 and ADR-020 (`docs/DECISIONS.md`) | Unit 1.1 |
 | D-2 | Move repo out of OneDrive (ADR-016) | Before unit 1.1 (recommended) |
 | D-3 | Confirm migration tool: goose v3 implemented in unit 1.2 (ADR-013) | Owner review |
 | D-5 | Production hosting provider and India region | Phase 2 (before staging) |
@@ -146,3 +146,18 @@ Resolved: D-4 identity built in-house on vetted libraries (owner, 2026-12-22; AD
   - `audit verify` OK, also with the real anchor; a wrong anchor gives FAILED and exit 1;
   - the startup anchor line was logged.
 - govulncheck clean. ADR-015 remains Proposed (D-1); this unit implements it for the platform chain.
+
+### 2026-12-23 — Unit 1.7
+
+- New package `internal/secrets`: a `Store` interface (versioned reads, check-and-set writes) with an OpenBao implementation that calls the KV v2 and AppRole HTTP API with the standard library, so there is no new Go dependency (ADR-020, Proposed). An in-memory store is used for tests. The API shapes were taken from a live OpenBao 2.7.4, not from memory.
+- Config: `CORE_API_SECRET_STORE=openbao` plus the address, mount and AppRole role-id and secret-id files. With a store, a password in the database URL and `CORE_API_MFA_ENCRYPTION_KEY` are refused. Staging and production require the store, with https. core-api reads the MFA key and the database password at startup and fails closed. The pool reads the password for every new connection, so a rotation needs no restart. `audit verify` uses the store too.
+- Compose: `openbao` (dev mode) and the one-shot `openbao-init` (policy, AppRole, secrets from `.env`). core-api's environment now holds no credential; new `.env` key `OPENBAO_DEV_ROOT_TOKEN`. CI runs an OpenBao service for the integration test and checks on the Compose stack that credentials come from the store.
+- Verified: unit, integration (real OpenBao and PostgreSQL) and rotation tests pass on Windows and with `-race` on Linux. Mutation testing: 2 survivors in the first round (the missing-field fail-closed rule and the destroyed-version check); tests were added and all 19 mutants are killed. Live stack:
+  - core-api starts with credentials from OpenBao; its container environment holds no password, key or token;
+  - the database password was rotated and rotated back with no restart: the old password was refused, the new one worked and readiness stayed `ok`;
+  - `audit verify` returned OK using the password from the store;
+  - the MFA sign-in flow works with the key from the store;
+  - no secrets in any core-api, migrate or init log.
+- govulncheck clean. Fixed during verification: `openbao-init` failed on a second start because its earlier output files were read-only (it now replaces them).
+- Remaining (documented in SECURITY.md): `migrate` and `admin` still take the schema-owner URL from the environment (moves with unit 1.8); MFA key rotation needs a keyring.
+

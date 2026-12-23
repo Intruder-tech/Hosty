@@ -33,7 +33,7 @@ func TestDatabaseURLRules(t *testing.T) {
 		"prod without tls":  {map[string]string{"CORE_API_ENV": "production", "CORE_API_CONTROL_PLANE_DATABASE_URL": "postgres://a:b@h/db?sslmode=require"}, "verify-full"},
 		"bad migration url": {map[string]string{"CORE_API_CONTROL_PLANE_MIGRATION_DATABASE_URL": "nope"}, "CORE_API_CONTROL_PLANE_MIGRATION_DATABASE_URL"},
 		"max conns":         {map[string]string{"CORE_API_DB_MAX_CONNS": "0"}, "CORE_API_DB_MAX_CONNS"},
-		"prod verify-full":  {map[string]string{"CORE_API_ENV": "production", "CORE_API_CONTROL_PLANE_DATABASE_URL": "postgres://a:b@h/db?sslmode=verify-full"}, ""},
+		"prod verify-full":  {withStore(map[string]string{"CORE_API_ENV": "production", "CORE_API_CONTROL_PLANE_DATABASE_URL": "postgres://a@h/db?sslmode=verify-full"}), ""},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -76,7 +76,11 @@ func TestLoadDefaults(t *testing.T) {
 func TestLoadOverrides(t *testing.T) {
 	cfg, err := Load(env(map[string]string{
 		"CORE_API_ENV":                        "staging",
-		"CORE_API_CONTROL_PLANE_DATABASE_URL": "postgres://app:pw@db.internal:5432/control_plane?sslmode=verify-full",
+		"CORE_API_CONTROL_PLANE_DATABASE_URL": "postgres://app@db.internal:5432/control_plane?sslmode=verify-full",
+		"CORE_API_SECRET_STORE":               "openbao",
+		"CORE_API_OPENBAO_ADDR":               "https://bao.internal:8200",
+		"CORE_API_OPENBAO_ROLE_ID_FILE":       "/run/secrets/role_id",
+		"CORE_API_OPENBAO_SECRET_ID_FILE":     "/run/secrets/secret_id",
 		"CORE_API_HTTP_ADDR":                  "127.0.0.1:9090",
 		"CORE_API_LOG_LEVEL":                  "warn",
 		"CORE_API_MAX_BODY_BYTES":             "4096",
@@ -173,5 +177,50 @@ func TestLoadReportsAllErrors(t *testing.T) {
 	_, err := Load(env(map[string]string{"CORE_API_ENV": "x", "CORE_API_LOG_LEVEL": "y"}))
 	if err == nil || !strings.Contains(err.Error(), "CORE_API_ENV") || !strings.Contains(err.Error(), "CORE_API_LOG_LEVEL") {
 		t.Fatalf("expected both errors, got %v", err)
+	}
+}
+
+// withStore adds valid OpenBao settings to m.
+func withStore(m map[string]string) map[string]string {
+	out := map[string]string{
+		"CORE_API_SECRET_STORE":           "openbao",
+		"CORE_API_OPENBAO_ADDR":           "https://bao.internal:8200",
+		"CORE_API_OPENBAO_ROLE_ID_FILE":   "/run/secrets/role_id",
+		"CORE_API_OPENBAO_SECRET_ID_FILE": "/run/secrets/secret_id",
+	}
+	for k, v := range m {
+		out[k] = v
+	}
+	return out
+}
+
+func TestSecretStoreConfig(t *testing.T) {
+	noPW := "postgres://app@h/db?sslmode=verify-full"
+	cfg, err := Load(env(withStore(map[string]string{"CORE_API_ENV": "production", "CORE_API_CONTROL_PLANE_DATABASE_URL": noPW})))
+	if err != nil || cfg.SecretStore != SecretStoreOpenBao || cfg.OpenBaoMount != "secret" || cfg.OpenBaoSecretIDFile != "/run/secrets/secret_id" {
+		t.Fatalf("valid store config: %v %+v", err, cfg)
+	}
+	if _, err := Load(env(withStore(map[string]string{"CORE_API_OPENBAO_ADDR": "http://openbao:8200",
+		"CORE_API_CONTROL_PLANE_DATABASE_URL": "postgres://app@localhost/db?sslmode=disable"}))); err != nil {
+		t.Fatalf("http OpenBao in local: %v", err)
+	}
+	for name, tc := range map[string]struct {
+		env  map[string]string
+		want string
+	}{
+		"no store in production":  {map[string]string{"CORE_API_ENV": "production", "CORE_API_CONTROL_PLANE_DATABASE_URL": noPW}, "CORE_API_SECRET_STORE"},
+		"no store in staging":     {map[string]string{"CORE_API_ENV": "staging", "CORE_API_CONTROL_PLANE_DATABASE_URL": noPW}, "CORE_API_SECRET_STORE"},
+		"unknown store":           {map[string]string{"CORE_API_SECRET_STORE": "vault"}, "CORE_API_SECRET_STORE"},
+		"missing addr":            {withStore(map[string]string{"CORE_API_OPENBAO_ADDR": ""}), "CORE_API_OPENBAO_ADDR"},
+		"addr with credentials":   {withStore(map[string]string{"CORE_API_OPENBAO_ADDR": "https://u:p@bao"}), "CORE_API_OPENBAO_ADDR"},
+		"http addr in production": {withStore(map[string]string{"CORE_API_ENV": "production", "CORE_API_CONTROL_PLANE_DATABASE_URL": noPW, "CORE_API_OPENBAO_ADDR": "http://bao:8200"}), "https"},
+		"bad mount":               {withStore(map[string]string{"CORE_API_OPENBAO_MOUNT": "../sys"}), "CORE_API_OPENBAO_MOUNT"},
+		"missing secret id file":  {withStore(map[string]string{"CORE_API_OPENBAO_SECRET_ID_FILE": ""}), "CORE_API_OPENBAO_SECRET_ID_FILE"},
+		"password in db url":      {withStore(map[string]string{"CORE_API_CONTROL_PLANE_DATABASE_URL": "postgres://app:pw@h/db?sslmode=disable"}), "must not contain a password"},
+		"mfa key in env":          {withStore(map[string]string{"CORE_API_CONTROL_PLANE_DATABASE_URL": "postgres://app@h/db", "CORE_API_MFA_ENCRYPTION_KEY": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8="}), "must not be set with a secret store"},
+	} {
+		if _, err := Load(env(tc.env)); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: want error containing %q, got %v", name, tc.want, err)
+		}
 	}
 }

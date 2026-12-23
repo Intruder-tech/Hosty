@@ -21,6 +21,7 @@ Control plane must not hold customer business records beyond what billing and ro
 
 - Each tenant DB has its own login role with privileges limited to that database. No shared superuser at runtime.
 - Credentials stored in the secret store, fetched by core-api on demand, cached in memory with TTL, rotatable.
+- Control plane (unit 1.7): with a secret store configured, the runtime URL carries no password. The pool reads `core-api/control-plane-db` (field `password`) for every new connection, so rotating it means `ALTER ROLE cp_app PASSWORD ...` followed by a new secret version, with no restart. Existing connections are unaffected.
 - Connection pools keyed by tenant; bounded per tenant and globally. Idle pools evicted. Pooler choice (in-process `pgxpool` only vs PgBouncer) is **Pending**, driven by expected tenant count per cluster.
 - Tenant resolution: authenticated principal → membership → organization id → assignment lookup. Request-supplied tenant ids are only hints that must match.
 

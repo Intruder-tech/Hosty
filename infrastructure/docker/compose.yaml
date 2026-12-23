@@ -1,6 +1,8 @@
 # Local development stack. Run from the repository root:
 #   docker compose -f infrastructure/docker/compose.yaml up -d --build
 # Requires infrastructure/docker/.env (copy .env.example, set random passwords).
+# core-api reads its credentials from OpenBao (dev mode, in-memory), which
+# openbao-init seeds from .env on every start.
 # Ports bind to 127.0.0.1 only. Never use these settings in production.
 name: hosty
 
@@ -13,7 +15,8 @@ x-core-api-env: &core-api-env
   CORE_API_ENV: local
   CORE_API_HTTP_ADDR: ":8080"
   CORE_API_LOG_LEVEL: info
-  CORE_API_CONTROL_PLANE_DATABASE_URL: "postgres://cp_app:${CP_APP_PASSWORD:?set in .env}@postgres:5432/control_plane?sslmode=disable"
+  # No password: core-api reads it from OpenBao for every new connection.
+  CORE_API_CONTROL_PLANE_DATABASE_URL: "postgres://cp_app@postgres:5432/control_plane?sslmode=disable"
 
 services:
   postgres:
@@ -52,22 +55,66 @@ services:
         condition: service_healthy
     restart: "no"
 
+  openbao:
+    image: openbao/openbao:2.7.4
+    # Dev mode: unsealed, in-memory, KV v2 at secret/. Local only.
+    environment:
+      BAO_DEV_ROOT_TOKEN_ID: ${OPENBAO_DEV_ROOT_TOKEN:?set in .env}
+      BAO_DEV_LISTEN_ADDRESS: "0.0.0.0:8200"
+    ports:
+      - "127.0.0.1:8200:8200"
+    security_opt: ["no-new-privileges:true"]
+    healthcheck:
+      test: ["CMD", "bao", "status", "-address=http://127.0.0.1:8200"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+
+  openbao-init:
+    image: openbao/openbao:2.7.4
+    entrypoint: ["/bin/sh", "/init/init.sh"]
+    user: "0:0" # owns the fresh volume; no capabilities
+    environment:
+      BAO_ADDR: http://openbao:8200
+      BAO_TOKEN: ${OPENBAO_DEV_ROOT_TOKEN:?set in .env}
+      CP_APP_PASSWORD: ${CP_APP_PASSWORD:?set in .env}
+      MFA_ENCRYPTION_KEY: ${MFA_ENCRYPTION_KEY:?set in .env}
+    volumes:
+      - ./openbao/init.sh:/init/init.sh:ro
+      - openbao-approle:/approle
+    tmpfs:
+      - /home/openbao
+    <<: *hardening
+    depends_on:
+      openbao:
+        condition: service_healthy
+    restart: "no"
+
   core-api:
     build:
       context: ../../services/core-api
     environment:
       <<: *core-api-env
-      CORE_API_MFA_ENCRYPTION_KEY: ${MFA_ENCRYPTION_KEY:?set in .env}
+      CORE_API_SECRET_STORE: openbao
+      CORE_API_OPENBAO_ADDR: http://openbao:8200
+      CORE_API_OPENBAO_ROLE_ID_FILE: /run/openbao/role_id
+      CORE_API_OPENBAO_SECRET_ID_FILE: /run/openbao/secret_id
       # Passkeys for the local admin app (apps/platform-admin on :3000).
       CORE_API_WEBAUTHN_RP_ID: ${WEBAUTHN_RP_ID:-localhost}
       CORE_API_WEBAUTHN_ORIGINS: ${WEBAUTHN_ORIGINS:-http://localhost:3000}
+    volumes:
+      - openbao-approle:/run/openbao:ro
     ports:
       - "127.0.0.1:8080:8080"
     <<: *hardening
     depends_on:
       core-api-migrate:
         condition: service_completed_successfully
+      openbao-init:
+        condition: service_completed_successfully
     restart: unless-stopped
 
 volumes:
   pgdata:
+  openbao-approle:

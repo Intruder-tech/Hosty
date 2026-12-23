@@ -63,7 +63,22 @@ type Config struct {
 	// ID's domain and use https (http only for localhost in local and ci).
 	WebAuthnRPID    string
 	WebAuthnOrigins []string
+
+	// SecretStore selects where credentials come from: "" (environment,
+	// local and ci only) or "openbao". With "openbao" the control-plane
+	// database password and the MFA key are read from the store, so the
+	// environment carries no credential (only file paths for the AppRole
+	// credentials). Required in staging and production.
+	SecretStore         string
+	OpenBaoAddr         string
+	OpenBaoMount        string
+	OpenBaoRoleIDFile   string
+	OpenBaoSecretIDFile string
+	OpenBaoCAFile       string
 }
+
+// SecretStoreOpenBao selects OpenBao.
+const SecretStoreOpenBao = "openbao"
 
 // mfaKeyLen is the decoded length of CORE_API_MFA_ENCRYPTION_KEY.
 const mfaKeyLen = 32
@@ -138,6 +153,14 @@ func Load(lookup LookupFunc) (Config, error) {
 	if msg := validateWebAuthn(cfg.WebAuthnRPID, cfg.WebAuthnOrigins, cfg.Env); msg != "" {
 		p.fail("WEBAUTHN_ORIGINS", msg)
 	}
+
+	cfg.SecretStore = p.str("SECRET_STORE", "")
+	cfg.OpenBaoAddr = p.str("OPENBAO_ADDR", "")
+	cfg.OpenBaoMount = p.str("OPENBAO_MOUNT", "secret")
+	cfg.OpenBaoRoleIDFile = p.str("OPENBAO_ROLE_ID_FILE", "")
+	cfg.OpenBaoSecretIDFile = p.str("OPENBAO_SECRET_ID_FILE", "")
+	cfg.OpenBaoCAFile = p.str("OPENBAO_CA_FILE", "")
+	p.secretStore(&cfg)
 	if cfg.AdminSessionMaxAge < cfg.AdminSessionIdleTimeout || cfg.AdminSessionMaxAge > 24*time.Hour {
 		p.fail("ADMIN_SESSION_MAX_AGE", "must be at least the idle timeout and at most 24h")
 	}
@@ -224,6 +247,46 @@ func validateWebAuthn(rpID string, origins []string, env Environment) string {
 		}
 	}
 	return ""
+}
+
+// secretStore validates the secret-store settings. Outside local and ci a
+// store is mandatory and the environment may hold no credential.
+func (p *parser) secretStore(cfg *Config) {
+	production := cfg.Env == EnvStaging || cfg.Env == EnvProduction
+	switch cfg.SecretStore {
+	case "":
+		if production {
+			p.fail("SECRET_STORE", "must be openbao outside local and ci (credentials never come from the environment there)")
+		}
+		return
+	case SecretStoreOpenBao:
+	default:
+		p.fail("SECRET_STORE", "must be empty or openbao")
+		return
+	}
+	u, err := url.Parse(cfg.OpenBaoAddr)
+	switch {
+	case cfg.OpenBaoAddr == "":
+		p.fail("OPENBAO_ADDR", "is required with CORE_API_SECRET_STORE=openbao")
+	case err != nil || u.Host == "" || u.User != nil || (u.Scheme != "https" && u.Scheme != "http"):
+		p.fail("OPENBAO_ADDR", "must be an http(s) URL without credentials")
+	case u.Scheme != "https" && production:
+		p.fail("OPENBAO_ADDR", "must use https outside local and ci")
+	}
+	if strings.ContainsAny(cfg.OpenBaoMount, "/.") || cfg.OpenBaoMount == "" {
+		p.fail("OPENBAO_MOUNT", "must be a single path segment")
+	}
+	if cfg.OpenBaoRoleIDFile == "" || cfg.OpenBaoSecretIDFile == "" {
+		p.fail("OPENBAO_SECRET_ID_FILE", "CORE_API_OPENBAO_ROLE_ID_FILE and CORE_API_OPENBAO_SECRET_ID_FILE are required with openbao")
+	}
+	if len(cfg.MFAEncryptionKey) > 0 {
+		p.fail("MFA_ENCRYPTION_KEY", "must not be set with a secret store; the key is read from it")
+	}
+	if u, err := url.Parse(cfg.ControlPlaneDatabaseURL); err == nil && u.User != nil {
+		if _, has := u.User.Password(); has {
+			p.fail("CONTROL_PLANE_DATABASE_URL", "must not contain a password with a secret store; the password is read from it")
+		}
+	}
 }
 
 type parser struct {

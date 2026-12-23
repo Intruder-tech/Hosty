@@ -41,8 +41,20 @@ jobs:
         options: >-
           --health-cmd "pg_isready -U postgres"
           --health-interval 5s --health-timeout 3s --health-retries 20
+      openbao:
+        image: openbao/openbao:2.7.4
+        env:
+          # Ephemeral CI-only dev server; the token is not a secret.
+          BAO_DEV_ROOT_TOKEN_ID: ci-${{ github.run_id }}-${{ github.run_attempt }}
+          BAO_DEV_LISTEN_ADDRESS: 0.0.0.0:8200
+        ports: ["8200:8200"]
+        options: >-
+          --health-cmd "bao status -address=http://127.0.0.1:8200"
+          --health-interval 3s --health-timeout 3s --health-retries 20
     env:
       CORE_API_TEST_DATABASE_URL: postgres://postgres@localhost:5432/postgres?sslmode=disable
+      CORE_API_TEST_OPENBAO_ADDR: http://127.0.0.1:8200
+      CORE_API_TEST_OPENBAO_TOKEN: ci-${{ github.run_id }}-${{ github.run_attempt }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -69,18 +81,22 @@ jobs:
       - name: Generate throwaway credentials
         run: |
           {
-            for k in POSTGRES_PASSWORD CP_MIGRATOR_PASSWORD CP_APP_PASSWORD; do
+            for k in POSTGRES_PASSWORD CP_MIGRATOR_PASSWORD CP_APP_PASSWORD OPENBAO_DEV_ROOT_TOKEN; do
               echo "$k=$(openssl rand -hex 24)"
             done
             echo "MFA_ENCRYPTION_KEY=$(openssl rand -base64 32)"
           } > infrastructure/docker/.env
-      - name: Start stack (postgres, migrate, core-api)
+      - name: Start stack (postgres, openbao, migrate, core-api)
         run: docker compose -f infrastructure/docker/compose.yaml up -d --build --wait --wait-timeout 180
       - name: Readiness includes control-plane database
         run: |
           body=$(curl -fsS http://127.0.0.1:8080/readyz)
           echo "$body"
           echo "$body" | grep -q '"control_plane_db":"ok"'
+      - name: Credentials come from OpenBao, not the environment
+        run: |
+          docker compose -f infrastructure/docker/compose.yaml logs core-api | grep -q '"credentials loaded from the secret store"'
+          ! docker inspect "$(docker compose -f infrastructure/docker/compose.yaml ps -q core-api)" --format '{{json .Config.Env}}' | grep -q "$(grep '^CP_APP_PASSWORD=' infrastructure/docker/.env | cut -d= -f2-)"
       - name: Logs on failure
         if: failure()
         run: docker compose -f infrastructure/docker/compose.yaml logs
