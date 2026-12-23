@@ -85,7 +85,7 @@ Components are added only when their phase needs them:
 |-----------|-----------|
 | PostgreSQL | Phase 1 (unit 1.2) |
 | Valkey | Phase 1 (rate limiting unit) |
-| OpenBao | Phase 1, unit 1.7: control-plane credentials and the MFA key (ADR-020); tenant credentials in unit 1.8. Dev mode locally; production topology pending |
+| OpenBao | Phase 1, unit 1.7: control-plane credentials and the MFA key (ADR-020); tenant database credentials since unit 1.8. Dev mode locally; production topology pending |
 | OPA | Only if ADR-014 in-process engine proves insufficient |
 | pgvector | Phase 3 |
 | Temporal | Phase 5 |

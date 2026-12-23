@@ -224,3 +224,31 @@ func TestSecretStoreConfig(t *testing.T) {
 		}
 	}
 }
+
+func TestTenantClusterConfig(t *testing.T) {
+	noPW := "postgres://app@h/db?sslmode=verify-full"
+	cfg, err := Load(env(withStore(map[string]string{"CORE_API_ENV": "production", "CORE_API_CONTROL_PLANE_DATABASE_URL": noPW,
+		"CORE_API_TENANT_CLUSTER_URL": "postgres://tenant_provisioner@tenants.internal/postgres?sslmode=verify-full"})))
+	if err != nil || cfg.TenantClusterURL == "" {
+		t.Fatalf("valid tenant cluster: %v", err)
+	}
+	if cfg, err := Load(env(nil)); err != nil || cfg.TenantClusterURL != "" {
+		t.Fatalf("tenant cluster must be optional: %v", err)
+	}
+	for name, tc := range map[string]struct {
+		env  map[string]string
+		want string
+	}{
+		"without a secret store": {map[string]string{"CORE_API_TENANT_CLUSTER_URL": "postgres://p@h/postgres?sslmode=disable"}, "requires CORE_API_SECRET_STORE"},
+		"with a password": {withStore(map[string]string{"CORE_API_CONTROL_PLANE_DATABASE_URL": "postgres://app@h/db",
+			"CORE_API_TENANT_CLUSTER_URL": "postgres://p:pw@h/postgres?sslmode=disable"}), "must not contain a password"},
+		"no tls in production": {withStore(map[string]string{"CORE_API_ENV": "production", "CORE_API_CONTROL_PLANE_DATABASE_URL": noPW,
+			"CORE_API_TENANT_CLUSTER_URL": "postgres://p@h/postgres?sslmode=disable"}), "CORE_API_TENANT_CLUSTER_URL"},
+		"not a url": {withStore(map[string]string{"CORE_API_CONTROL_PLANE_DATABASE_URL": "postgres://app@h/db",
+			"CORE_API_TENANT_CLUSTER_URL": "mysql://x"}), "CORE_API_TENANT_CLUSTER_URL"},
+	} {
+		if _, err := Load(env(tc.env)); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: want error containing %q, got %v", name, tc.want, err)
+		}
+	}
+}

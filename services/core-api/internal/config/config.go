@@ -44,8 +44,13 @@ type Config struct {
 	// ControlPlaneMigrationURL is the schema-owner connection used only by the
 	// `migrate` command. Optional for the server.
 	ControlPlaneMigrationURL string
-	DBMaxConns               int32
-	DBStatementTimeout       time.Duration
+	// TenantClusterURL connects to the tenant cluster's maintenance database
+	// as the provisioner role (CREATEDB, CREATEROLE; never a superuser),
+	// without a password: it comes from the secret store. Optional; empty
+	// disables tenant provisioning.
+	TenantClusterURL   string
+	DBMaxConns         int32
+	DBStatementTimeout time.Duration
 
 	// AdminSessionIdleTimeout ends a platform-admin session after inactivity;
 	// AdminSessionMaxAge ends it regardless of activity (NIST SP 800-63B).
@@ -107,6 +112,7 @@ func Load(lookup LookupFunc) (Config, error) {
 
 		ControlPlaneDatabaseURL:  p.str("CONTROL_PLANE_DATABASE_URL", ""),
 		ControlPlaneMigrationURL: p.str("CONTROL_PLANE_MIGRATION_DATABASE_URL", ""),
+		TenantClusterURL:         p.str("TENANT_CLUSTER_URL", ""),
 		DBMaxConns:               int32(p.int64("DB_MAX_CONNS", 10)),
 		DBStatementTimeout:       p.duration("DB_STATEMENT_TIMEOUT", 5*time.Second),
 
@@ -161,6 +167,17 @@ func Load(lookup LookupFunc) (Config, error) {
 	cfg.OpenBaoSecretIDFile = p.str("OPENBAO_SECRET_ID_FILE", "")
 	cfg.OpenBaoCAFile = p.str("OPENBAO_CA_FILE", "")
 	p.secretStore(&cfg)
+	if cfg.TenantClusterURL != "" {
+		if msg := validateDatabaseURL(cfg.TenantClusterURL, cfg.Env); msg != "" {
+			p.fail("TENANT_CLUSTER_URL", msg)
+		} else if cfg.SecretStore == "" {
+			p.fail("TENANT_CLUSTER_URL", "requires CORE_API_SECRET_STORE: tenant credentials are kept in the secret store")
+		} else if u, err := url.Parse(cfg.TenantClusterURL); err == nil && u.User != nil {
+			if _, has := u.User.Password(); has {
+				p.fail("TENANT_CLUSTER_URL", "must not contain a password; the provisioner password is read from the secret store")
+			}
+		}
+	}
 	if cfg.AdminSessionMaxAge < cfg.AdminSessionIdleTimeout || cfg.AdminSessionMaxAge > 24*time.Hour {
 		p.fail("ADMIN_SESSION_MAX_AGE", "must be at least the idle timeout and at most 24h")
 	}

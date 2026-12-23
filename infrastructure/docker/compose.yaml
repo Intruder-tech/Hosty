@@ -25,6 +25,7 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set in .env}
       CP_MIGRATOR_PASSWORD: ${CP_MIGRATOR_PASSWORD:?set in .env}
       CP_APP_PASSWORD: ${CP_APP_PASSWORD:?set in .env}
+      TENANT_PROVISIONER_PASSWORD: ${TENANT_PROVISIONER_PASSWORD:?set in .env}
     volumes:
       - pgdata:/var/lib/postgresql
       - ./postgres/init:/docker-entrypoint-initdb.d:ro
@@ -80,6 +81,7 @@ services:
       BAO_TOKEN: ${OPENBAO_DEV_ROOT_TOKEN:?set in .env}
       CP_APP_PASSWORD: ${CP_APP_PASSWORD:?set in .env}
       MFA_ENCRYPTION_KEY: ${MFA_ENCRYPTION_KEY:?set in .env}
+      TENANT_PROVISIONER_PASSWORD: ${TENANT_PROVISIONER_PASSWORD:?set in .env}
     volumes:
       - ./openbao/init.sh:/init/init.sh:ro
       - openbao-approle:/approle
@@ -100,6 +102,8 @@ services:
       CORE_API_OPENBAO_ADDR: http://openbao:8200
       CORE_API_OPENBAO_ROLE_ID_FILE: /run/openbao/role_id
       CORE_API_OPENBAO_SECRET_ID_FILE: /run/openbao/secret_id
+      # Tenant provisioning (unit 1.8); the password comes from OpenBao.
+      CORE_API_TENANT_CLUSTER_URL: "postgres://tenant_provisioner@postgres:5432/postgres?sslmode=disable"
       # Passkeys for the local admin app (apps/platform-admin on :3000).
       CORE_API_WEBAUTHN_RP_ID: ${WEBAUTHN_RP_ID:-localhost}
       CORE_API_WEBAUTHN_ORIGINS: ${WEBAUTHN_ORIGINS:-http://localhost:3000}

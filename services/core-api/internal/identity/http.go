@@ -268,6 +268,10 @@ func noStore(next http.Handler) http.Handler {
 	})
 }
 
+// ClientIP returns the request's client address as text ("" if unknown),
+// derived the same way as for identity's own audit entries.
+func ClientIP(r *http.Request) string { return ipString(clientIP(r)) }
+
 // clientIP is the TCP peer address. Forwarded headers are ignored until a
 // trusted-proxy configuration exists (the edge proxy arrives with deployment).
 func clientIP(r *http.Request) netip.Addr {

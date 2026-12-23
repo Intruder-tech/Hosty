@@ -21,6 +21,9 @@ import (
 	"github.com/Intruder-tech/Hosty/services/core-api/internal/health"
 	"github.com/Intruder-tech/Hosty/services/core-api/internal/httpserver"
 	"github.com/Intruder-tech/Hosty/services/core-api/internal/identity"
+	"github.com/Intruder-tech/Hosty/services/core-api/internal/secrets"
+	"github.com/Intruder-tech/Hosty/services/core-api/internal/tenancy"
+	"github.com/Intruder-tech/Hosty/services/core-api/migrations"
 )
 
 // auditAnchorInterval is how often the audit chain head is logged as an
@@ -71,12 +74,25 @@ func Run(ctx context.Context, cfg config.Config, logger *slog.Logger) error {
 	}
 	recorder := audit.NewRecorder(pool, logger)
 	enforcer := authz.NewEnforcer(az, identity.PlatformPrincipal, logger).RecordDenials(recorder)
+	orgs := tenancy.NewStore(pool, tenantCluster)
+	prov, err := newProvisioner(ctx, cfg, creds, orgs, logger)
+	if err != nil {
+		return err
+	}
 	mount := func(r chi.Router) {
 		ids.Routes(r)
 		enforcer.Routes(r, ids.RequireMFA)
 		audit.Routes(r, ids.RequireMFA, enforcer.Require(authz.PlatformAuditLogRead, nil), pool, logger)
+		tenancy.Routes(r, tenancy.Middleware{
+			Authn:  ids.RequireMFA,
+			Read:   enforcer.Require(authz.PlatformOrganizationsRead, nil),
+			Create: enforcer.Require(authz.PlatformOrganizationsCreate, nil),
+		}, orgs, prov, platformActor, logger)
 	}
 	go recorder.LogAnchors(ctx, pool, auditAnchorInterval)
+	if prov != nil {
+		go prov.Run(ctx, provisionInterval)
+	}
 
 	ln, err := net.Listen("tcp", cfg.HTTPAddr)
 	if err != nil {
@@ -118,4 +134,41 @@ func Serve(ctx context.Context, ln net.Listener, cfg config.Config, logger *slog
 	}
 	logger.Info("shutdown complete")
 	return nil
+}
+
+const (
+	// tenantCluster names the single tenant cluster until placement across
+	// clusters exists (Phase 2+).
+	tenantCluster = "default"
+	// provisionInterval is how often the worker looks for pending
+	// organizations without being woken (also resumes interrupted runs).
+	provisionInterval = 30 * time.Second
+)
+
+// newProvisioner returns the tenant provisioner, or nil when no tenant
+// cluster is configured. It reads the provisioner password once to fail
+// at startup rather than at the first organization.
+func newProvisioner(ctx context.Context, cfg config.Config, creds credentials, orgs *tenancy.Store, logger *slog.Logger) (*tenancy.Provisioner, error) {
+	if cfg.TenantClusterURL == "" {
+		return nil, nil
+	}
+	if creds.store == nil {
+		return nil, errors.New("tenant provisioning requires a secret store")
+	}
+	password := secrets.FieldSource(creds.store, SecretTenantProvisioner, "password", logger)
+	if _, err := password(ctx); err != nil {
+		return nil, fmt.Errorf("read tenant provisioner password from the secret store: %w", err)
+	}
+	return tenancy.NewProvisioner(orgs, tenancy.Options{
+		Cluster:    tenancy.Cluster{Name: tenantCluster, URL: cfg.TenantClusterURL, Password: password},
+		Secrets:    creds.store,
+		Migrations: migrations.Tenant(),
+	}, logger)
+}
+
+// platformActor is the audit actor of a platform request: the session's
+// admin, never client input.
+func platformActor(r *http.Request) tenancy.Actor {
+	ses, _ := identity.SessionFromContext(r.Context())
+	return tenancy.Actor{Type: audit.ActorPlatformAdmin, ID: ses.AdminID, SessionID: ses.ID, IP: identity.ClientIP(r)}
 }

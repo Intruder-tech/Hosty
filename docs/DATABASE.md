@@ -31,7 +31,7 @@ Control plane must not hold customer business records beyond what billing and ro
 - Plain, explicit, **forward-only** SQL files (`NNNNN_description.sql`, `-- +goose Up` only; no Down sections). Never edit a pushed migration; destructive changes need an approved expand/contract plan.
 - Tool: `pressly/goose` v3 Provider API (ADR-013), run by `core-api migrate` with a PostgreSQL session advisory lock, which waits up to 60 s. Concurrent migrators apply each version exactly once (tested). Version history is kept in `goose_db_version`, which the runtime role cannot modify (tested).
 - Privileges: migrations `GRANT` table rights explicitly to group roles (`cp_app_rw`); no `ALTER DEFAULT PRIVILEGES`.
-- Tenant migrator (unit 1.8) iterates tenants with the same function, records per-tenant version and status (`pending`, `running`, `succeeded`, `failed`) in the control plane, and never leaves a tenant half-migrated without status.
+- Tenant migrations (validated, unit 1.8): set `migrations/tenant/`, applied by the provisioner to each tenant database with the same function, as the tenant's owner role. The control plane records per-tenant version and status (`pending`, `running`, `succeeded`, `failed`) in `tenant_databases`. Each migration runs in its own transaction, so a failure leaves the previous version and status `failed`. Re-running migrations across all existing tenants (a migration sweep) comes when the tenant set gains its second migration. Tenant migrations grant only to `current_database() || '_app'` (dynamic SQL), never to `PUBLIC`.
 
 ## Control-plane roles (validated locally, unit 1.2)
 
@@ -56,7 +56,25 @@ Control plane must not hold customer business records beyond what billing and ro
 | 00004 | `platform_admin_passkeys` | `id` (UUIDv7), `admin_id` → `platform_admins`, `rp_id`, `credential_id` (unique per RP), `public_key` (COSE), `backup_eligible`, `record` (jsonb go-webauthn credential: counter, flags, transports, attestation), `name` (1–64), `created_at`, `last_used_at`, `revoked_at`. Trigger `platform_admin_passkeys_guard` forbids any change to a revoked passkey. Runtime grants: SELECT, INSERT, and UPDATE on `record`, `last_used_at`, `revoked_at`; no DELETE. Key material columns are immutable for the runtime role |
 | 00004 | `platform_admin_webauthn_ceremonies` | `session_id` (PK → `platform_admin_sessions`, ON DELETE CASCADE), `kind` (`registration`/`assertion`), `data` (jsonb challenge state), `name` (registration only), `expires_at`. One in-progress ceremony per session, consumed by DELETE … RETURNING. Runtime grants: SELECT, INSERT, DELETE, and UPDATE on `kind`, `data`, `name`, `expires_at` |
 | 00005 | `platform_audit_log` | Append-only hash chain (ADR-015). `seq` (PK, from 1), `occurred_at` (database clock), `actor_type` (`platform_admin`/`anonymous`/`operator`/`system`), `actor_id`, `action` (`a.b[.c[.d]]`), `outcome` (`success`/`failure`/`denied`), `target_type`, `target_id`, `request_id`, `ip`, `details` (the exact canonical JSON text that was hashed, ≤ 4 KiB), `prev_hash`, `hash` (SHA-256, unique). Trigger `platform_audit_log_append` refuses an insert that does not extend the head (`40001`) and advances the head; `platform_audit_log_immutable` and `platform_audit_log_no_truncate` refuse UPDATE, DELETE and TRUNCATE for every role, the owner included (`42501`). Runtime grants: SELECT, INSERT |
+| 00006 | `tenant_databases` | One row per organization (`organization_id` PK → `organizations`): `cluster`, `database_name`, `owner_role`, `app_role`, `secret_path`, `migration_version`, `migration_status`, `attempts`, `last_error` (≤ 500), `provisioned_at`, timestamps. A check constraint ties every name to the organization id (`t_<id without hyphens>`, `…_owner`, `…_app`, `tenants/<id>/db`), so no write can point an organization at another tenant's database (tested). Runtime grants: SELECT, INSERT, and UPDATE on the status columns only; no DELETE. Also index `organizations_status_idx` |
 | 00005 | `platform_audit_head` | One row (`id` = 1): last `seq` and `hash` (0 and a zero hash when empty). Changed only by the append trigger (SECURITY DEFINER); DELETE and TRUNCATE refused. `platform_audit_lock_head()` (SECURITY DEFINER, executable by `cp_app_rw` only) locks it and returns it with `clock_timestamp()`, which serializes appends. Runtime grants: SELECT |
+
+## Tenant databases (validated, unit 1.8)
+
+| Object | Created by | Properties |
+|--------|------------|------------|
+| `tenant_provisioner` | Environment bootstrap (`02-tenant-provisioner.sh` locally) | LOGIN, CREATEDB, CREATEROLE, not a superuser. Administers only the roles it creates (PostgreSQL ≥ 16). Password in the secret store (`core-api/tenant-provisioner`). Used only by provisioning |
+| `t_<id>_owner` | Provisioner | NOLOGIN, no attributes, no memberships. Owns the tenant database and every tenant object. The provisioner holds it with SET (not INHERIT) and acts as it explicitly |
+| `t_<id>_app` | Provisioner | Tenant runtime role: LOGIN, no attributes, no memberships, `CONNECTION LIMIT 20`, SCRAM-SHA-256 verifier only. The 256-bit random password is kept in the secret store at `tenants/<id>/db` (fields `username`, `password`, `database`, `cluster`) |
+| `t_<id>` | Provisioner | Created from `template0` and owned by `t_<id>_owner`. CONNECT for the runtime role and the provisioner only; `PUBLIC` has no rights on the database or on schema `public`; the runtime role has USAGE on `public` plus the table grants of tenant migrations |
+
+Tenant set (`migrations/tenant/`):
+
+| Version | Table | Notes |
+|---------|-------|-------|
+| 00001 | `tenant_identity` | One row: the organization id, derived from the database name. Triggers refuse UPDATE, DELETE and TRUNCATE for every role (`42501`). Runtime grant: SELECT. Connection routing (unit 1.9) checks it on every new connection |
+
+The bootstrap also revokes CONNECT on `postgres` and `template1` from `PUBLIC`, so tenant runtime roles reach only their own database (checked on the live stack).
 
 ## Connection pool (validated, unit 1.2)
 

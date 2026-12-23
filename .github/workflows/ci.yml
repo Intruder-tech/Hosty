@@ -83,7 +83,7 @@ jobs:
       - name: Generate throwaway credentials
         run: |
           {
-            for k in POSTGRES_PASSWORD CP_MIGRATOR_PASSWORD CP_APP_PASSWORD OPENBAO_DEV_ROOT_TOKEN; do
+            for k in POSTGRES_PASSWORD CP_MIGRATOR_PASSWORD CP_APP_PASSWORD TENANT_PROVISIONER_PASSWORD OPENBAO_DEV_ROOT_TOKEN; do
               echo "$k=$(openssl rand -hex 24)"
             done
             echo "MFA_ENCRYPTION_KEY=$(openssl rand -base64 32)"
@@ -99,6 +99,11 @@ jobs:
         run: |
           docker compose -f infrastructure/docker/compose.yaml logs core-api | grep -q '"credentials loaded from the secret store"'
           ! docker inspect "$(docker compose -f infrastructure/docker/compose.yaml ps -q core-api)" --format '{{json .Config.Env}}' | grep -q "$(grep '^CP_APP_PASSWORD=' infrastructure/docker/.env | cut -d= -f2-)"
+      - name: Tenant provisioner is not a superuser
+        run: |
+          attrs=$(docker compose -f infrastructure/docker/compose.yaml exec -T postgres psql -At -U postgres -c "select rolsuper, rolcreatedb, rolcreaterole from pg_roles where rolname = 'tenant_provisioner'")
+          echo "$attrs"
+          test "$attrs" = "f|t|t"
       - name: Logs on failure
         if: failure()
         run: docker compose -f infrastructure/docker/compose.yaml logs

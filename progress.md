@@ -2,7 +2,7 @@
 
 Single-page progress tracker. **Updated at the end of every logical unit and every phase** as a mandatory step of the development loop (see `CLAUDE.md` → "Progress tracking"). Detailed per-capability status: `docs/IMPLEMENTATION_STATUS.md`.
 
-Last updated: 2026-12-23 · Current phase: **Phase 1 in progress** · Next: **unit 1.8 (tenant provisioning)**
+Last updated: 2026-12-23 · Current phase: **Phase 1 in progress** · Next: **unit 1.9 (tenant routing + isolation tests)**
 
 ## Phase overview
 
@@ -36,8 +36,8 @@ Phase 1 units (from `docs/ROADMAP.md`):
 | 1.5 | Authorization core (default deny) | Complete (pushed) |
 | 1.6 | Tamper-evident audit log | Complete (pushed) |
 | 1.7 | Secret store integration | Complete (pushed) |
-| 1.8 | Tenant provisioning | Next |
-| 1.9 | Tenant routing + isolation tests | Not started |
+| 1.8 | Tenant provisioning | Complete (pushed) |
+| 1.9 | Tenant routing + isolation tests | Next |
 | 1.10 | Distributed rate limiting | Not started |
 
 ## Blockers
@@ -52,7 +52,7 @@ Resolved: B-1 remote authorized (`https://github.com/Intruder-tech/Hosty.git`, `
 
 | # | Decision | Needed by |
 |---|----------|-----------|
-| D-1 | Approve proposed ADR-011..016 and ADR-020 (`docs/DECISIONS.md`) | Unit 1.1 |
+| D-1 | Approve proposed ADR-011..016, ADR-020 and ADR-021 (`docs/DECISIONS.md`) | Unit 1.1 |
 | D-2 | Move repo out of OneDrive (ADR-016) | Before unit 1.1 (recommended) |
 | D-3 | Confirm migration tool: goose v3 implemented in unit 1.2 (ADR-013) | Owner review |
 | D-5 | Production hosting provider and India region | Phase 2 (before staging) |
@@ -160,4 +160,27 @@ Resolved: D-4 identity built in-house on vetted libraries (owner, 2026-12-22; AD
   - no secrets in any core-api, migrate or init log.
 - govulncheck clean. Fixed during verification: `openbao-init` failed on a second start because its earlier output files were read-only (it now replaces them).
 - Remaining (documented in SECURITY.md): `migrate` and `admin` still take the schema-owner URL from the environment (moves with unit 1.8); MFA key rotation needs a keyring.
+
+### 2026-12-23 — Unit 1.8
+
+- Control-plane migration `00006` (`tenant_databases`, with a constraint deriving every database, role and secret name from the organization id) and the first tenant migration set (`00001` `tenant_identity`, immutable).
+- New package `internal/tenancy`, following ADR-021 (Proposed). It provisions through a non-superuser `tenant_provisioner` role (CREATEDB, CREATEROLE) in idempotent steps:
+  1. owner role (NOLOGIN);
+  2. runtime credentials, generated once and stored with check-and-set at `tenants/<id>/db`;
+  3. runtime role, created with a SCRAM verifier computed in core-api;
+  4. database from `template0`, with CONNECT only for its own roles;
+  5. schema privileges and the tenant migrations, applied as the owner;
+  6. verification of the tenant identity and of a runtime login.
+- Runs are serialized per organization by an advisory lock. Failures are recorded with step, SQLSTATE and redaction. Interrupted runs stay pending and the worker (on wake, at start, every 30 s) resumes them.
+- API: `GET/POST /platform/v1/organizations`, `GET /{id}` and `POST /{id}/provision` (retry), behind `aal` 2 and `platform.organizations.{read,create}`, all audited. Config `CORE_API_TENANT_CLUSTER_URL` (password from the store; requires the store). New local bootstrap `02-tenant-provisioner.sh`, which also closes `postgres`/`template1` to PUBLIC. The OpenBao policy gains `tenants/*` (create, update, read). New `.env` key `TENANT_PROVISIONER_PASSWORD`.
+- Verified: 16 tenancy tests plus config tests pass on Windows and with `-race` on Linux, together with the rest of the suite. Mutation testing: 6 first-round survivors (schema revoke, role attribute and membership check, database owner check, check-and-set on credentials, identity verification, refusal of suspended organizations); tests added, all killed. 2 redundant checks remain as defense in depth (20 of 22 killed). Live Compose stack:
+  - migration 6 applied;
+  - provisioner role `f|t|t` (not superuser);
+  - create answers 401, 403 at `aal` 1, 202 at `aal` 2; 409 on a duplicate slug;
+  - the worker provisioned the organization within 2 polls;
+  - the tenant role reads its identity, and is refused on `control_plane`, `postgres` and DDL;
+  - audit entries created and succeeded; `audit verify` OK; no secrets in logs.
+- govulncheck clean.
+- Correction to unit 1.7: moving the `migrate`/`admin` operator credential into the store needs a separate operator identity, so it waits for the deployment topology (D-5) rather than this unit.
+- Known limits (SECURITY.md): core-api holds the provisioner credential (a separate provisioning worker is planned with D-5); suspension, deprovisioning and tenant audit chains are Phase 2.
 

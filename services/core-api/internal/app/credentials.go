@@ -20,11 +20,15 @@ import (
 const (
 	SecretMFAKey       = "core-api/mfa"              // field "key": 32 bytes, base64
 	SecretControlPlane = "core-api/control-plane-db" // field "password"
+	// SecretTenantProvisioner holds the tenant cluster provisioner's
+	// password (field "password").
+	SecretTenantProvisioner = "core-api/tenant-provisioner"
 )
 
 type credentials struct {
 	mfaKey     []byte
 	dbPassword func(context.Context) (string, error) // nil: the URL carries it
+	store      secrets.Store                         // nil without a secret store
 }
 
 // loadCredentials returns the server's credentials: from the secret store
@@ -45,7 +49,7 @@ func loadCredentials(ctx context.Context, cfg config.Config, logger *slog.Logger
 	return storeCredentials(ctx, store, logger)
 }
 
-func storeCredentials(ctx context.Context, store secrets.Reader, logger *slog.Logger) (credentials, error) {
+func storeCredentials(ctx context.Context, store secrets.Store, logger *slog.Logger) (credentials, error) {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	enc, err := secrets.Field(ctx, store, SecretMFAKey, "key")
@@ -62,7 +66,7 @@ func storeCredentials(ctx context.Context, store secrets.Reader, logger *slog.Lo
 		return credentials{}, fmt.Errorf("read control-plane database password from the secret store: %w", err)
 	}
 	logger.InfoContext(ctx, "credentials loaded from the secret store")
-	return credentials{mfaKey: key, dbPassword: dbPassword}, nil
+	return credentials{mfaKey: key, dbPassword: dbPassword, store: store}, nil
 }
 
 func openStore(cfg config.Config) (*secrets.OpenBao, error) {
