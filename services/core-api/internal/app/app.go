@@ -10,9 +10,11 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/Intruder-tech/Hosty/services/core-api/internal/audit"
 	"github.com/Intruder-tech/Hosty/services/core-api/internal/authz"
 	"github.com/Intruder-tech/Hosty/services/core-api/internal/config"
 	"github.com/Intruder-tech/Hosty/services/core-api/internal/database"
@@ -20,6 +22,10 @@ import (
 	"github.com/Intruder-tech/Hosty/services/core-api/internal/httpserver"
 	"github.com/Intruder-tech/Hosty/services/core-api/internal/identity"
 )
+
+// auditAnchorInterval is how often the audit chain head is logged as an
+// external anchor.
+const auditAnchorInterval = time.Hour
 
 // NewLogger returns the JSON structured logger used by every component.
 func NewLogger(w io.Writer, cfg config.Config) *slog.Logger {
@@ -61,11 +67,14 @@ func Run(ctx context.Context, cfg config.Config, logger *slog.Logger) error {
 	if err != nil {
 		return err
 	}
-	enforcer := authz.NewEnforcer(az, identity.PlatformPrincipal, logger)
+	recorder := audit.NewRecorder(pool, logger)
+	enforcer := authz.NewEnforcer(az, identity.PlatformPrincipal, logger).RecordDenials(recorder)
 	mount := func(r chi.Router) {
 		ids.Routes(r)
 		enforcer.Routes(r, ids.RequireMFA)
+		audit.Routes(r, ids.RequireMFA, enforcer.Require(authz.PlatformAuditLogRead, nil), pool, logger)
 	}
+	go recorder.LogAnchors(ctx, pool, auditAnchorInterval)
 
 	ln, err := net.Listen("tcp", cfg.HTTPAddr)
 	if err != nil {

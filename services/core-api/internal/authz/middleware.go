@@ -9,6 +9,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/Intruder-tech/Hosty/services/core-api/internal/audit"
 	"github.com/Intruder-tech/Hosty/services/core-api/internal/httpserver"
 )
 
@@ -31,16 +32,29 @@ type Lister interface {
 	Catalog() []ActionSpec
 }
 
+// DenialRecorder records denied requests in the audit log.
+type DenialRecorder interface {
+	Record(ctx context.Context, e audit.Entry) error
+}
+
 // Enforcer applies an Authorizer to HTTP routes.
 type Enforcer struct {
 	az        Lister
 	principal PrincipalFunc
 	logger    *slog.Logger
+	denials   DenialRecorder // optional
 }
 
 // NewEnforcer returns an Enforcer.
 func NewEnforcer(az Lister, principal PrincipalFunc, logger *slog.Logger) *Enforcer {
 	return &Enforcer{az: az, principal: principal, logger: logger}
+}
+
+// RecordDenials makes Require record every denied request with rec. The
+// response does not wait on a failed record (the recorder logs it).
+func (e *Enforcer) RecordDenials(rec DenialRecorder) *Enforcer {
+	e.denials = rec
+	return e
 }
 
 type decisionKey struct{}
@@ -89,6 +103,13 @@ func (e *Enforcer) Require(action Action, res ResourceFunc) func(http.Handler) h
 				e.logger.InfoContext(ctx, "authz denied", "action", string(action), "reason", string(d.Reason),
 					"principal_kind", p.Kind, "principal_id", p.ID, "org_id", p.OrgID,
 					"resource_type", resource.Type, "resource_id", resource.ID)
+				if e.denials != nil {
+					_ = e.denials.Record(ctx, audit.Entry{
+						ActorType: p.Kind, ActorID: p.ID, Action: "authz.access.denied", Outcome: audit.Denied,
+						TargetType: resource.Type, TargetID: resource.ID,
+						Details: map[string]string{"action": string(action), "reason": string(d.Reason), "org_id": p.OrgID},
+					})
+				}
 				httpserver.WriteProblem(w, r, http.StatusForbidden, "forbidden")
 				return
 			}

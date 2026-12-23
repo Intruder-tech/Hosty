@@ -8,6 +8,8 @@ import (
 	"net/netip"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/Intruder-tech/Hosty/services/core-api/internal/audit"
 )
 
 // MFAResult is the outcome of a successful second-factor verification: a new
@@ -54,6 +56,7 @@ func (s *Service) BeginTOTPEnrollment(ctx context.Context, ses Session) (secret,
 		return "", "", ErrMFAEnrolled
 	}
 	s.logger.InfoContext(ctx, "totp enrollment started", "admin_id", ses.AdminID, "session_id", ses.ID)
+	s.record(ctx, adminEvent(ses, "identity.mfa.totp_enrollment_started", audit.Success, netip.Addr{}, nil))
 	return b32.EncodeToString(raw), otpauthURI(ses.Email, raw), nil
 }
 
@@ -86,7 +89,7 @@ func (s *Service) ConfirmTOTPEnrollment(ctx context.Context, ses Session, code s
 		return MFAResult{}, err
 	}
 
-	res, err := s.stepUp(ctx, ses, ip, ua, func(tx pgx.Tx) error {
+	res, err := s.stepUp(ctx, ses, ip, ua, "totp_enrollment", func(tx pgx.Tx) error {
 		confirmed, err := confirmTOTP(ctx, tx, ses.AdminID, rec.Sealed, step)
 		if err != nil {
 			return err
@@ -113,7 +116,7 @@ func (s *Service) VerifyTOTP(ctx context.Context, ses Session, code string, ip n
 	if err := s.checkTOTP(ctx, ses, code); err != nil {
 		return MFAResult{}, err
 	}
-	res, err := s.stepUp(ctx, ses, ip, ua, nil)
+	res, err := s.stepUp(ctx, ses, ip, ua, "totp", nil)
 	if err != nil {
 		return MFAResult{}, err
 	}
@@ -134,7 +137,7 @@ func (s *Service) VerifyRecoveryCode(ctx context.Context, ses Session, code stri
 	}
 	hash := s.keys.recoveryHash(ses.AdminID, norm)
 	var remaining int
-	res, err := s.stepUp(ctx, ses, ip, ua, func(tx pgx.Tx) error {
+	res, err := s.stepUp(ctx, ses, ip, ua, "recovery_code", func(tx pgx.Tx) error {
 		used, err := useRecoveryCode(ctx, tx, ses.AdminID, hash)
 		if err != nil {
 			return err
@@ -178,7 +181,10 @@ func (s *Service) RegenerateRecoveryCodes(ctx context.Context, ses Session, totp
 		return nil, err
 	}
 	if err := pgx.BeginFunc(ctx, s.store.pool, func(tx pgx.Tx) error {
-		return replaceRecoveryCodes(ctx, tx, ses.AdminID, hashes)
+		if err := replaceRecoveryCodes(ctx, tx, ses.AdminID, hashes); err != nil {
+			return err
+		}
+		return appendTx(ctx, tx, adminEvent(ses, "identity.mfa.recovery_codes_regenerated", audit.Success, netip.Addr{}, nil))
 	}); err != nil {
 		return nil, fmt.Errorf("identity: store recovery codes: %w", err)
 	}
@@ -227,8 +233,9 @@ func (s *Service) checkTOTP(ctx context.Context, ses Session, code string) error
 	return nil
 }
 
-// stepUp runs fn and the session replacement in one transaction.
-func (s *Service) stepUp(ctx context.Context, ses Session, ip netip.Addr, ua string, fn func(pgx.Tx) error) (MFAResult, error) {
+// stepUp runs fn, the session replacement and the audit record of the
+// completed sign-in in one transaction.
+func (s *Service) stepUp(ctx context.Context, ses Session, ip netip.Addr, ua, factor string, fn func(pgx.Tx) error) (MFAResult, error) {
 	tok, tokHash, err := newToken()
 	if err != nil {
 		return MFAResult{}, err
@@ -245,7 +252,11 @@ func (s *Service) stepUp(ctx context.Context, ses Session, ip netip.Addr, ua str
 			adminID: ses.AdminID, tokenHash: tokHash,
 			idle: s.opts.IdleTimeout, maxAge: s.opts.MaxAge, ip: ip, userAgent: ua,
 		})
-		return err
+		if err != nil {
+			return err
+		}
+		return appendTx(ctx, tx, adminEvent(newSes, "identity.mfa.verified", audit.Success, ip,
+			map[string]string{"factor": factor, "previous_session_id": ses.ID}))
 	})
 	switch {
 	case errors.Is(err, errNoRows):
@@ -286,5 +297,6 @@ func (s *Service) mfaThrottled(ctx context.Context, ses Session) error {
 func (s *Service) mfaFail(ctx context.Context, ses Session, reason string) error {
 	s.byMFA.Fail(mfaKey(ses))
 	s.logger.InfoContext(ctx, "mfa verification failed", "admin_id", ses.AdminID, "session_id", ses.ID, "reason", reason)
+	s.record(ctx, adminEvent(ses, "identity.mfa.failed", audit.Failure, netip.Addr{}, map[string]string{"reason": reason}))
 	return ErrInvalidCode
 }

@@ -10,6 +10,7 @@ const (
 	PlatformOrganizationsRead   Action = "platform.organizations.read"
 	PlatformOrganizationsCreate Action = "platform.organizations.create"
 	PlatformOrganizationsSusp   Action = "platform.organizations.suspend"
+	PlatformAuditLogRead        Action = "platform.audit_log.read"
 )
 
 // RolePlatformAdmin is held by every platform administrator until finer
@@ -25,6 +26,7 @@ func DefaultPolicy() Policy {
 			{Name: PlatformOrganizationsRead, MinAAL: 2, Description: "List and view organizations"},
 			{Name: PlatformOrganizationsCreate, MinAAL: 2, Description: "Create (provision) an organization"},
 			{Name: PlatformOrganizationsSusp, MinAAL: 2, Description: "Suspend or reactivate an organization"},
+			{Name: PlatformAuditLogRead, MinAAL: 2, Description: "Read the platform audit log"},
 		},
 		Roles: []Role{
 			{Name: RolePlatformAdmin, Realm: RealmPlatform, Grants: []Grant{
@@ -32,6 +34,7 @@ func DefaultPolicy() Policy {
 				{Action: PlatformOrganizationsRead},
 				{Action: PlatformOrganizationsCreate},
 				{Action: PlatformOrganizationsSusp},
+				{Action: PlatformAuditLogRead},
 			}},
 		},
 	}

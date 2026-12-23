@@ -6,11 +6,14 @@ import (
 	"fmt"
 	"log/slog"
 	"net/netip"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/go-webauthn/webauthn/webauthn"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/Intruder-tech/Hosty/services/core-api/internal/audit"
 )
 
 // Errors returned to handlers. They carry no detail about which check failed.
@@ -72,6 +75,7 @@ type Service struct {
 	dummyHash string
 	opts      Options
 	logger    *slog.Logger
+	audit     *audit.Recorder
 	now       func() time.Time // TOTP clock; replaced in tests
 }
 
@@ -107,6 +111,7 @@ func NewService(ctx context.Context, pool *pgxpool.Pool, opts Options, logger *s
 		dummyHash: dummy,
 		opts:      opts,
 		logger:    logger,
+		audit:     audit.NewRecorder(pool, logger),
 		now:       time.Now,
 	}, nil
 }
@@ -125,22 +130,29 @@ func (s *Service) Login(ctx context.Context, email, password string, ip netip.Ad
 		return "", Session{}, ErrThrottled
 	}
 
-	fail := func(reason string) (string, Session, error) {
+	// fail records every failed login, also for unknown accounts, so the
+	// audit write cannot reveal whether an account exists by its timing.
+	fail := func(reason, adminID string) (string, Session, error) {
 		s.byEmail.Fail(emailKey)
 		s.byIP.Fail(ipKey)
 		s.logger.InfoContext(ctx, "platform admin login failed", "reason", reason)
+		s.record(ctx, audit.Entry{
+			ActorType: audit.ActorAnonymous, Action: "identity.login.failed", Outcome: audit.Failure,
+			TargetType: "platform_admin", TargetID: adminID, IP: ipString(ip),
+			Details: map[string]string{"reason": reason},
+		})
 		return "", Session{}, ErrInvalidCredentials
 	}
 
 	if len(email) > 254 || len(password) > MaxPasswordLen {
-		return fail("input_too_long")
+		return fail("input_too_long", "")
 	}
 
 	admin, err := s.store.adminByEmail(ctx, email)
 	switch {
 	case errors.Is(err, errNoRows):
 		_, _ = s.hasher.Verify(ctx, s.dummyHash, password)
-		return fail("unknown_account")
+		return fail("unknown_account", "")
 	case err != nil:
 		return "", Session{}, fmt.Errorf("identity: lookup admin: %w", err)
 	}
@@ -151,13 +163,13 @@ func (s *Service) Login(ctx context.Context, email, password string, ip netip.Ad
 			return "", Session{}, ctx.Err()
 		}
 		s.logger.ErrorContext(ctx, "stored password hash unreadable", "admin_id", admin.ID)
-		return fail("bad_stored_hash")
+		return fail("bad_stored_hash", admin.ID)
 	}
 	if !ok {
-		return fail("wrong_password")
+		return fail("wrong_password", admin.ID)
 	}
 	if !admin.Active {
-		return fail("account_disabled")
+		return fail("account_disabled", admin.ID)
 	}
 
 	if s.hasher.NeedsRehash(admin.PasswordHash) {
@@ -183,6 +195,7 @@ func (s *Service) Login(ctx context.Context, email, password string, ip netip.Ad
 	ses.Email = admin.Email
 	s.byEmail.Reset(emailKey)
 	s.logger.InfoContext(ctx, "platform admin password accepted; MFA pending", "admin_id", admin.ID, "session_id", ses.ID)
+	s.record(ctx, adminEvent(ses, "identity.login.password_accepted", audit.Success, ip, nil))
 	return tok, ses, nil
 }
 
@@ -207,6 +220,7 @@ func (s *Service) Logout(ctx context.Context, ses Session) error {
 		return fmt.Errorf("identity: revoke session: %w", err)
 	}
 	s.logger.InfoContext(ctx, "platform admin logout", "admin_id", ses.AdminID, "session_id", ses.ID)
+	s.record(ctx, adminEvent(ses, "identity.session.logout", audit.Success, netip.Addr{}, nil))
 	return nil
 }
 
@@ -217,5 +231,7 @@ func (s *Service) LogoutAll(ctx context.Context, ses Session) error {
 		return fmt.Errorf("identity: revoke sessions: %w", err)
 	}
 	s.logger.InfoContext(ctx, "platform admin logout all", "admin_id", ses.AdminID, "revoked", n)
+	s.record(ctx, adminEvent(ses, "identity.session.logout_all", audit.Success, netip.Addr{},
+		map[string]string{"revoked": strconv.FormatInt(n, 10)}))
 	return nil
 }

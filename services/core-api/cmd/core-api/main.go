@@ -9,6 +9,9 @@
 //	                      manage platform admins (schema-owner URL); create and
 //	                      set-password read the password from the first line of stdin;
 //	                      reset-mfa removes the admin's authenticator and recovery codes
+//	core-api audit verify [-anchor <seq>:<sha256 hex>]...
+//	                      recompute the platform audit hash chain; exit 1 if it was
+//	                      tampered with (runtime URL; read-only)
 package main
 
 import (
@@ -24,6 +27,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"os/user"
 	"strings"
 	"syscall"
 	"time"
@@ -32,6 +36,7 @@ import (
 	_ "github.com/jackc/pgx/v5/stdlib" // registers the "pgx" database/sql driver
 
 	"github.com/Intruder-tech/Hosty/services/core-api/internal/app"
+	"github.com/Intruder-tech/Hosty/services/core-api/internal/audit"
 	"github.com/Intruder-tech/Hosty/services/core-api/internal/config"
 	"github.com/Intruder-tech/Hosty/services/core-api/internal/identity"
 	"github.com/Intruder-tech/Hosty/services/core-api/internal/migrate"
@@ -59,8 +64,11 @@ func main() {
 	if len(os.Args) > 1 && os.Args[1] == "admin" {
 		os.Exit(runAdmin(ctx, cfg, os.Args[2:], os.Stdin, logger))
 	}
+	if len(os.Args) > 1 && os.Args[1] == "audit" {
+		os.Exit(runAudit(ctx, cfg, os.Args[2:], os.Stdout, logger))
+	}
 	if len(os.Args) > 1 {
-		fmt.Fprintf(os.Stderr, "unknown command %q (want: healthcheck, migrate, admin, or none)\n", os.Args[1])
+		fmt.Fprintf(os.Stderr, "unknown command %q (want: healthcheck, migrate, admin, audit, or none)\n", os.Args[1])
 		os.Exit(2)
 	}
 
@@ -136,28 +144,47 @@ func runAdmin(ctx context.Context, cfg config.Config, args []string, stdin io.Re
 	}
 	defer conn.Close(context.WithoutCancel(ctx))
 
-	h := identity.NewHasher(identity.DefaultArgon2Params, 1)
-	switch action {
-	case "create":
-		var id string
-		if id, err = identity.CreateAdmin(ctx, conn, h, *email, password); err == nil {
-			logger.Info("platform admin created", "admin_id", id)
-		}
-	case "set-password":
-		if err = identity.SetAdminPassword(ctx, conn, h, *email, password); err == nil {
-			logger.Info("platform admin password set; sessions revoked")
-		}
-	case "reset-mfa":
-		if err = identity.ResetAdminMFA(ctx, conn, *email); err == nil {
-			logger.Info("platform admin MFA reset; sessions revoked")
-		}
-	case "disable", "enable":
-		if err = identity.SetAdminStatus(ctx, conn, *email, action == "enable"); err == nil {
-			logger.Info("platform admin status changed; sessions revoked", "status", action+"d")
-		}
-	default:
+	auditActions := map[string]string{
+		"create": "identity.admin.created", "set-password": "identity.admin.password_set",
+		"reset-mfa": "identity.admin.mfa_reset", "disable": "identity.admin.disabled", "enable": "identity.admin.enabled",
+	}
+	if _, ok := auditActions[action]; !ok {
 		fmt.Fprintf(os.Stderr, "unknown admin action %q\n", action)
 		return 2
+	}
+
+	// The change and its audit record commit together.
+	h := identity.NewHasher(identity.DefaultArgon2Params, 1)
+	var id string
+	err = pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
+		var err error
+		switch action {
+		case "create":
+			id, err = identity.CreateAdmin(ctx, tx, h, *email, password)
+		case "set-password":
+			err = identity.SetAdminPassword(ctx, tx, h, *email, password)
+		case "reset-mfa":
+			err = identity.ResetAdminMFA(ctx, tx, *email)
+		case "disable", "enable":
+			err = identity.SetAdminStatus(ctx, tx, *email, action == "enable")
+		}
+		if err != nil {
+			return err
+		}
+		if id == "" {
+			if id, err = identity.AdminID(ctx, tx, *email); err != nil {
+				return err
+			}
+		}
+		_, err = audit.Append(ctx, tx, audit.Entry{
+			ActorType: audit.ActorOperator, ActorID: operatorName(),
+			Action: auditActions[action], Outcome: audit.Success,
+			TargetType: "platform_admin", TargetID: id,
+		})
+		return err
+	})
+	if err == nil {
+		logger.Info("platform admin changed; sessions revoked where applicable", "action", action, "admin_id", id)
 	}
 	switch {
 	case errors.Is(err, identity.ErrAdminExists), errors.Is(err, identity.ErrAdminNotFound), errors.Is(err, identity.ErrInvalidEmail):
@@ -167,6 +194,60 @@ func runAdmin(ctx context.Context, cfg config.Config, args []string, stdin io.Re
 		logger.Error("admin command failed", "error", err.Error())
 		return 1
 	}
+	return 0
+}
+
+// operatorName identifies the operating-system account that ran a CLI
+// command, for the audit record.
+func operatorName() string {
+	if u, err := user.Current(); err == nil && u.Username != "" {
+		if len(u.Username) > 128 {
+			return u.Username[:128]
+		}
+		return u.Username
+	}
+	return "unknown"
+}
+
+// runAudit verifies the audit chain with the runtime (read-only) role.
+func runAudit(ctx context.Context, cfg config.Config, args []string, out io.Writer, logger *slog.Logger) int {
+	usage := "usage: core-api audit verify [-anchor <seq>:<sha256 hex>]..."
+	if len(args) == 0 || args[0] != "verify" {
+		fmt.Fprintln(os.Stderr, usage)
+		return 2
+	}
+	var anchors []audit.Anchor
+	fs := flag.NewFlagSet("audit verify", flag.ContinueOnError)
+	fs.Func("anchor", "a <seq>:<sha256 hex> pair recorded outside the database (repeatable)", func(s string) error {
+		a, err := audit.ParseAnchor(s)
+		if err == nil {
+			anchors = append(anchors, a)
+		}
+		return err
+	})
+	if err := fs.Parse(args[1:]); err != nil || fs.NArg() != 0 {
+		fmt.Fprintln(os.Stderr, usage)
+		return 2
+	}
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
+	defer cancel()
+	conn, err := pgx.Connect(ctx, cfg.ControlPlaneDatabaseURL)
+	if err != nil {
+		logger.Error("connect to control plane failed")
+		return 1
+	}
+	defer conn.Close(context.WithoutCancel(ctx))
+	rep, err := audit.Verify(ctx, conn, anchors)
+	switch {
+	case audit.IsTampered(err):
+		logger.Error("audit chain verification FAILED", "error", err.Error())
+		fmt.Fprintln(out, "FAILED:", err.Error())
+		return 1
+	case err != nil:
+		logger.Error("audit chain verification could not run", "error", err.Error())
+		return 1
+	}
+	fmt.Fprintf(out, "OK: %d entries; head %d:%x\n", rep.Entries, rep.LastSeq, rep.LastHash)
 	return 0
 }
 

@@ -14,6 +14,8 @@ import (
 	"github.com/go-webauthn/webauthn/protocol"
 	"github.com/go-webauthn/webauthn/webauthn"
 	"github.com/jackc/pgx/v5"
+
+	"github.com/Intruder-tech/Hosty/services/core-api/internal/audit"
 )
 
 // Passkey errors.
@@ -185,7 +187,10 @@ func (s *Service) FinishPasskeyRegistration(ctx context.Context, ses Session, bo
 	if err != nil {
 		return PasskeyInfo{}, s.passkeyFail(ctx, ses, "registration_invalid", err)
 	}
-	id, ok, err := s.store.insertPasskey(ctx, s.rpID, ses.AdminID, c.Name, cred)
+	id, ok, err := s.store.insertPasskey(ctx, s.rpID, ses.AdminID, c.Name, cred, func(tx pgx.Tx, id string) error {
+		return appendTx(ctx, tx, adminEvent(ses, "identity.passkey.registered", audit.Success, netip.Addr{},
+			map[string]string{"passkey_id": id, "name": c.Name}))
+	})
 	if err != nil {
 		return PasskeyInfo{}, fmt.Errorf("identity: store passkey: %w", err)
 	}
@@ -264,7 +269,7 @@ func (s *Service) FinishPasskeyAssertion(ctx context.Context, ses Session, body 
 			"admin_id", ses.AdminID, "passkey_id", row.ID)
 		return MFAResult{}, s.passkeyFail(ctx, ses, "clone_warning", nil)
 	}
-	res, err := s.stepUp(ctx, ses, ip, ua, func(tx pgx.Tx) error {
+	res, err := s.stepUp(ctx, ses, ip, ua, "passkey", func(tx pgx.Tx) error {
 		ok, err := touchPasskey(ctx, tx, row.ID, cred)
 		if err != nil {
 			return err
@@ -312,7 +317,10 @@ func (s *Service) RevokePasskey(ctx context.Context, ses Session, id string) err
 	if !validUUID(id) {
 		return ErrPasskeyNotFound
 	}
-	ok, err := s.store.revokePasskey(ctx, ses.AdminID, id)
+	ok, err := s.store.revokePasskey(ctx, ses.AdminID, id, func(tx pgx.Tx) error {
+		return appendTx(ctx, tx, adminEvent(ses, "identity.passkey.revoked", audit.Success, netip.Addr{},
+			map[string]string{"passkey_id": id}))
+	})
 	if err != nil {
 		return fmt.Errorf("identity: revoke passkey: %w", err)
 	}
@@ -334,6 +342,8 @@ func (s *Service) passkeyFail(ctx context.Context, ses Session, reason string, c
 		attrs = append(attrs, "detail", truncate(pe.Details, 256), "debug", truncate(pe.DevInfo, 256))
 	}
 	s.logger.InfoContext(ctx, "passkey verification failed", attrs...)
+	s.record(ctx, adminEvent(ses, "identity.mfa.failed", audit.Failure, netip.Addr{},
+		map[string]string{"factor": "passkey", "reason": reason}))
 	return ErrPasskeyRejected
 }
 

@@ -2,7 +2,7 @@
 
 Single-page progress tracker. **Updated at the end of every logical unit and every phase** as a mandatory step of the development loop (see `CLAUDE.md` → "Progress tracking"). Detailed per-capability status: `docs/IMPLEMENTATION_STATUS.md`.
 
-Last updated: 2026-12-23 · Current phase: **Phase 1 in progress** · Next: **unit 1.6 (tamper-evident audit log)**
+Last updated: 2026-12-23 · Current phase: **Phase 1 in progress** · Next: **unit 1.7 (secret store integration)**
 
 ## Phase overview
 
@@ -34,8 +34,8 @@ Phase 1 units (from `docs/ROADMAP.md`):
 | 1.4a | MFA: TOTP + recovery codes, mandatory for platform admins | Complete (pushed) |
 | 1.4b | Passkeys (WebAuthn) | Complete (pushed) |
 | 1.5 | Authorization core (default deny) | Complete (pushed) |
-| 1.6 | Tamper-evident audit log | Next |
-| 1.7 | Secret store integration | Not started |
+| 1.6 | Tamper-evident audit log | Complete (pushed) |
+| 1.7 | Secret store integration | Next |
 | 1.8 | Tenant provisioning | Not started |
 | 1.9 | Tenant routing + isolation tests | Not started |
 | 1.10 | Distributed rate limiting | Not started |
@@ -123,3 +123,26 @@ Resolved: D-4 identity built in-house on vetted libraries (owner, 2026-12-22; AD
 - Verified: 30 table-driven allow/deny cases, including an unknown action denied, cross-tenant denied, realm crossing denied and conditions with missing attributes. Also passing: policy validation cases, a randomized check of 50,000 requests against the allow invariants, middleware tests (fail closed on authorizer and resource errors; denials logged with reason), and an integration test through the real session. All pass on Windows and with `-race` on Linux. 11 of 12 mutants were killed; the survivor (skipping roles of another realm) is redundant with policy validation and is kept as defense in depth. Live stack: `/authz/me` at `aal` 2 returns the role and 4 actions, at `aal` 1 `403`, `/catalog` unauthenticated `401`. govulncheck clean.
 - ADR-014 remains Proposed (D-1); this unit implements it as written.
 
+### 2026-12-23 — Unit 1.6
+
+- Migration `00005`: `platform_audit_log` (append-only SHA-256 hash chain) and `platform_audit_head`. Triggers refuse inserts that do not extend the head and refuse UPDATE, DELETE and TRUNCATE for every role while enabled. The runtime role has SELECT and INSERT only; the head moves only through the SECURITY DEFINER append trigger. No new dependency.
+- New package `internal/audit`: versioned, length-prefixed entry encoding; `Append` inside the caller's transaction, serialized on the head and timestamped by the database; `Verify` with external anchors; an hourly `audit anchor` log line; routes `GET /platform/v1/audit/entries` and `/head` behind `aal` 2 and the new `platform.audit_log.read` action. CLI `core-api audit verify [-anchor seq:hash]`.
+- Events recorded:
+  - Logins: password accepted, and failures (unknown accounts included, with no account id).
+  - TOTP enrollment start; MFA verified with the factor (same transaction as the step-up, fails closed); MFA failures.
+  - Recovery-code regeneration; passkey registration and revocation (same transaction).
+  - Logout and logout-all; every `core-api admin` command (actor `operator`, same transaction); authorization denials.
+- Verified: unit and integration tests pass on Windows and with `-race` on Linux, none skipped. Each tampering case is detected:
+  - a change to any column of any of 5 entries (14 variants, including reformatted details JSON);
+  - deleting any entry;
+  - swapping two entries;
+  - a forged append;
+  - a rewound head;
+  - a forgery with a correct own hash.
+- Anchors detect a truncated tail and a fully recomputed chain. The runtime role and the owner (triggers on) cannot alter entries. 40 concurrent appends form one valid chain. Mutation testing: 3 first-round survivors were the sequence-gap check, the link check (no test covered a self-consistent forgery) and the genesis-anchor check; tests were added and all 18 mutants are killed. Live Compose stack:
+  - migrate applied version 5;
+  - the audit API answered `401` unauthenticated, `403` at `aal` 1 and `200` at `aal` 2;
+  - 4 entries (operator create, password accepted, enrollment started, MFA verified), with no email, password, secret or token in them or in the logs;
+  - `audit verify` OK, also with the real anchor; a wrong anchor gives FAILED and exit 1;
+  - the startup anchor line was logged.
+- govulncheck clean. ADR-015 remains Proposed (D-1); this unit implements it for the platform chain.

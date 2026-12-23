@@ -72,18 +72,25 @@ func (s store) activePasskeys(ctx context.Context, rpID, adminID string) ([]pass
 
 // insertPasskey stores a new credential; it reports false when the
 // credential id is already registered.
-func (s store) insertPasskey(ctx context.Context, rpID, adminID, name string, c *webauthn.Credential) (string, bool, error) {
+// insertPasskey stores a new credential and runs after (the audit record)
+// in the same transaction. It returns false if the credential exists.
+func (s store) insertPasskey(ctx context.Context, rpID, adminID, name string, c *webauthn.Credential, after func(pgx.Tx, string) error) (string, bool, error) {
 	record, err := json.Marshal(c)
 	if err != nil {
 		return "", false, err
 	}
 	var id string
-	err = s.pool.QueryRow(ctx, `
-		INSERT INTO platform_admin_passkeys (admin_id, rp_id, credential_id, public_key, backup_eligible, record, name)
-		VALUES ($1, $2, $3, $4, $5, $6, $7)
-		ON CONFLICT (rp_id, credential_id) DO NOTHING
-		RETURNING id::text`,
-		adminID, rpID, c.ID, c.PublicKey, c.Flags.BackupEligible, record, name).Scan(&id)
+	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		if err := tx.QueryRow(ctx, `
+			INSERT INTO platform_admin_passkeys (admin_id, rp_id, credential_id, public_key, backup_eligible, record, name)
+			VALUES ($1, $2, $3, $4, $5, $6, $7)
+			ON CONFLICT (rp_id, credential_id) DO NOTHING
+			RETURNING id::text`,
+			adminID, rpID, c.ID, c.PublicKey, c.Flags.BackupEligible, record, name).Scan(&id); err != nil {
+			return err
+		}
+		return after(tx, id)
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", false, nil
 	}
@@ -102,11 +109,21 @@ func touchPasskey(ctx context.Context, tx Execer, id string, c *webauthn.Credent
 	return tag.RowsAffected() == 1, err
 }
 
-func (s store) revokePasskey(ctx context.Context, adminID, id string) (bool, error) {
-	tag, err := s.pool.Exec(ctx, `
-		UPDATE platform_admin_passkeys SET revoked_at = now()
-		 WHERE id = $1::uuid AND admin_id = $2 AND revoked_at IS NULL`, id, adminID)
-	return tag.RowsAffected() == 1, err
+// revokePasskey revokes an active credential of the admin and runs after
+// (the audit record) in the same transaction.
+func (s store) revokePasskey(ctx context.Context, adminID, id string, after func(pgx.Tx) error) (bool, error) {
+	revoked := false
+	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		tag, err := tx.Exec(ctx, `
+			UPDATE platform_admin_passkeys SET revoked_at = now()
+			 WHERE id = $1::uuid AND admin_id = $2 AND revoked_at IS NULL`, id, adminID)
+		if err != nil || tag.RowsAffected() != 1 {
+			return err
+		}
+		revoked = true
+		return after(tx)
+	})
+	return revoked && err == nil, err
 }
 
 type ceremony struct {

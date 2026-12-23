@@ -21,6 +21,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	_ "github.com/jackc/pgx/v5/stdlib"
 
+	"github.com/Intruder-tech/Hosty/services/core-api/internal/audit"
 	"github.com/Intruder-tech/Hosty/services/core-api/internal/authz"
 	"github.com/Intruder-tech/Hosty/services/core-api/internal/config"
 	"github.com/Intruder-tech/Hosty/services/core-api/internal/health"
@@ -125,7 +126,9 @@ func newEnv(t *testing.T) *env {
 			if err != nil {
 				t.Fatal(err)
 			}
-			authz.NewEnforcer(az, PlatformPrincipal, discard).Routes(r, ids.RequireMFA)
+			enf := authz.NewEnforcer(az, PlatformPrincipal, discard).RecordDenials(audit.NewRecorder(pool, discard))
+			enf.Routes(r, ids.RequireMFA)
+			audit.Routes(r, ids.RequireMFA, enf.Require(authz.PlatformAuditLogRead, nil), pool, discard)
 		},
 	})
 	srv := httptest.NewServer(router)

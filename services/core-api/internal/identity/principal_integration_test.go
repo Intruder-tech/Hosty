@@ -31,7 +31,7 @@ func TestAuthzRoutesUseSessionPrincipal(t *testing.T) {
 		t.Fatalf("me: %d %v", resp.StatusCode, err)
 	}
 	if me.Realm != "platform" || me.Kind != "platform_admin" || len(me.Roles) != 1 || me.Roles[0] != "platform_admin" ||
-		len(me.Actions) != 4 {
+		len(me.Actions) != 5 {
 		t.Fatalf("me: %+v", me)
 	}
 	if got := e.status("/platform/v1/authz/catalog", full); got != http.StatusOK {

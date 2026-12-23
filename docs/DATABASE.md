@@ -6,7 +6,7 @@ Status: **Approved** model (ADR-003), **Proposed** details. No schema exists yet
 
 | Plane | Database | Contents |
 |-------|----------|----------|
-| Control plane | One PostgreSQL DB (`control_plane`) | Organizations metadata, provisioning state, DB server assignments, migration status per tenant, subscriptions/entitlements, module availability, platform admins, platform policies, audit anchors |
+| Control plane | One PostgreSQL DB (`control_plane`) | Organizations metadata, provisioning state, DB server assignments, migration status per tenant, subscriptions/entitlements, module availability, platform admins, platform policies, the platform audit log (hash chain, unit 1.6), audit anchors |
 | Data plane | One PostgreSQL DB per organization | All organization business data: users/memberships, workforce, AI employees, workflows, conversations, knowledge + pgvector embeddings, healthcare module tables, tenant audit log, usage events |
 
 Control plane must not hold customer business records beyond what billing and routing require.
@@ -54,6 +54,8 @@ Control plane must not hold customer business records beyond what billing and ro
 | 00004 | `platform_admin_webauthn_users` | PK (`rp_id`, `admin_id` → `platform_admins`), `handle` (random 32-byte WebAuthn user handle, unique per RP), `created_at`. Runtime grants: SELECT, INSERT |
 | 00004 | `platform_admin_passkeys` | `id` (UUIDv7), `admin_id` → `platform_admins`, `rp_id`, `credential_id` (unique per RP), `public_key` (COSE), `backup_eligible`, `record` (jsonb go-webauthn credential: counter, flags, transports, attestation), `name` (1–64), `created_at`, `last_used_at`, `revoked_at`. Trigger `platform_admin_passkeys_guard` forbids any change to a revoked passkey. Runtime grants: SELECT, INSERT, and UPDATE on `record`, `last_used_at`, `revoked_at`; no DELETE. Key material columns are immutable for the runtime role |
 | 00004 | `platform_admin_webauthn_ceremonies` | `session_id` (PK → `platform_admin_sessions`, ON DELETE CASCADE), `kind` (`registration`/`assertion`), `data` (jsonb challenge state), `name` (registration only), `expires_at`. One in-progress ceremony per session, consumed by DELETE … RETURNING. Runtime grants: SELECT, INSERT, DELETE, and UPDATE on `kind`, `data`, `name`, `expires_at` |
+| 00005 | `platform_audit_log` | Append-only hash chain (ADR-015). `seq` (PK, from 1), `occurred_at` (database clock), `actor_type` (`platform_admin`/`anonymous`/`operator`/`system`), `actor_id`, `action` (`a.b[.c[.d]]`), `outcome` (`success`/`failure`/`denied`), `target_type`, `target_id`, `request_id`, `ip`, `details` (the exact canonical JSON text that was hashed, ≤ 4 KiB), `prev_hash`, `hash` (SHA-256, unique). Trigger `platform_audit_log_append` refuses an insert that does not extend the head (`40001`) and advances the head; `platform_audit_log_immutable` and `platform_audit_log_no_truncate` refuse UPDATE, DELETE and TRUNCATE for every role, the owner included (`42501`). Runtime grants: SELECT, INSERT |
+| 00005 | `platform_audit_head` | One row (`id` = 1): last `seq` and `hash` (0 and a zero hash when empty). Changed only by the append trigger (SECURITY DEFINER); DELETE and TRUNCATE refused. `platform_audit_lock_head()` (SECURITY DEFINER, executable by `cp_app_rw` only) locks it and returns it with `clock_timestamp()`, which serializes appends. Runtime grants: SELECT |
 
 ## Connection pool (validated, unit 1.2)
 
