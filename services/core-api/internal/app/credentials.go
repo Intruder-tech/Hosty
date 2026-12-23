@@ -23,6 +23,9 @@ const (
 	// SecretTenantProvisioner holds the tenant cluster provisioner's
 	// password (field "password").
 	SecretTenantProvisioner = "core-api/tenant-provisioner"
+	// SecretValkey holds the shared rate-limit store's AUTH password
+	// (field password).
+	SecretValkey = "core-api/valkey"
 )
 
 type credentials struct {

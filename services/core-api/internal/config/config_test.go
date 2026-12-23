@@ -81,6 +81,8 @@ func TestLoadOverrides(t *testing.T) {
 		"CORE_API_OPENBAO_ADDR":               "https://bao.internal:8200",
 		"CORE_API_OPENBAO_ROLE_ID_FILE":       "/run/secrets/role_id",
 		"CORE_API_OPENBAO_SECRET_ID_FILE":     "/run/secrets/secret_id",
+		"CORE_API_VALKEY_ADDR":                "valkey.internal:6379",
+		"CORE_API_VALKEY_TLS":                 "true",
 		"CORE_API_HTTP_ADDR":                  "127.0.0.1:9090",
 		"CORE_API_LOG_LEVEL":                  "warn",
 		"CORE_API_MAX_BODY_BYTES":             "4096",
@@ -187,6 +189,8 @@ func withStore(m map[string]string) map[string]string {
 		"CORE_API_OPENBAO_ADDR":           "https://bao.internal:8200",
 		"CORE_API_OPENBAO_ROLE_ID_FILE":   "/run/secrets/role_id",
 		"CORE_API_OPENBAO_SECRET_ID_FILE": "/run/secrets/secret_id",
+		"CORE_API_VALKEY_ADDR":            "valkey.internal:6379",
+		"CORE_API_VALKEY_TLS":             "true",
 	}
 	for k, v := range m {
 		out[k] = v
@@ -246,6 +250,36 @@ func TestTenantClusterConfig(t *testing.T) {
 			"CORE_API_TENANT_CLUSTER_URL": "postgres://p@h/postgres?sslmode=disable"}), "CORE_API_TENANT_CLUSTER_URL"},
 		"not a url": {withStore(map[string]string{"CORE_API_CONTROL_PLANE_DATABASE_URL": "postgres://app@h/db",
 			"CORE_API_TENANT_CLUSTER_URL": "mysql://x"}), "CORE_API_TENANT_CLUSTER_URL"},
+	} {
+		if _, err := Load(env(tc.env)); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: want error containing %q, got %v", name, tc.want, err)
+		}
+	}
+}
+
+func TestValkeyConfig(t *testing.T) {
+	if cfg, err := Load(env(nil)); err != nil || cfg.ValkeyAddr != "" || cfg.ValkeyTLS {
+		t.Fatalf("Valkey must be optional in local: %+v %v", cfg.ValkeyAddr, err)
+	}
+	cfg, err := Load(env(map[string]string{"CORE_API_VALKEY_ADDR": "valkey:6379"}))
+	if err != nil || cfg.ValkeyAddr != "valkey:6379" || cfg.ValkeyTLS {
+		t.Fatalf("local Valkey: %+v %v", cfg.ValkeyAddr, err)
+	}
+	noPW := "postgres://app@h/db?sslmode=verify-full"
+	prod := func(m map[string]string) map[string]string {
+		m["CORE_API_ENV"], m["CORE_API_CONTROL_PLANE_DATABASE_URL"] = "production", noPW
+		return m
+	}
+	for name, tc := range map[string]struct {
+		env  map[string]string
+		want string
+	}{
+		"missing in production": {prod(withStore(map[string]string{"CORE_API_VALKEY_ADDR": ""})), "CORE_API_VALKEY_ADDR: is required"},
+		"no tls in production":  {prod(withStore(map[string]string{"CORE_API_VALKEY_TLS": "false"})), "CORE_API_VALKEY_TLS"},
+		"no port":               {map[string]string{"CORE_API_VALKEY_ADDR": "valkey"}, "CORE_API_VALKEY_ADDR: must be host:port"},
+		"no host":               {map[string]string{"CORE_API_VALKEY_ADDR": ":6379"}, "CORE_API_VALKEY_ADDR: must be host:port"},
+		"credentials":           {map[string]string{"CORE_API_VALKEY_ADDR": "user@valkey:6379"}, "CORE_API_VALKEY_ADDR: must be host:port"},
+		"bad bool":              {map[string]string{"CORE_API_VALKEY_ADDR": "valkey:6379", "CORE_API_VALKEY_TLS": "yes please"}, "CORE_API_VALKEY_TLS: must be true or false"},
 	} {
 		if _, err := Load(env(tc.env)); err == nil || !strings.Contains(err.Error(), tc.want) {
 			t.Errorf("%s: want error containing %q, got %v", name, tc.want, err)

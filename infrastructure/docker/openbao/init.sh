@@ -5,7 +5,7 @@
 # shared volume. Values travel on stdin, never as command arguments.
 # Local development only: production secrets are written by an operator.
 set -eu
-: "${CP_APP_PASSWORD:?}" "${MFA_ENCRYPTION_KEY:?}" "${TENANT_PROVISIONER_PASSWORD:?}"
+: "${CP_APP_PASSWORD:?}" "${MFA_ENCRYPTION_KEY:?}" "${TENANT_PROVISIONER_PASSWORD:?}" "${VALKEY_PASSWORD:?}"
 
 bao auth list -format=json | grep -q '"approle/"' || bao auth enable approle >/dev/null
 
@@ -28,6 +28,7 @@ bao write auth/approle/role/core-api \
 printf '%s' "$CP_APP_PASSWORD" | bao kv put -mount=secret core-api/control-plane-db password=- >/dev/null
 printf '%s' "$MFA_ENCRYPTION_KEY" | bao kv put -mount=secret core-api/mfa key=- >/dev/null
 printf '%s' "$TENANT_PROVISIONER_PASSWORD" | bao kv put -mount=secret core-api/tenant-provisioner password=- >/dev/null
+printf '%s' "$VALKEY_PASSWORD" | bao kv put -mount=secret core-api/valkey password=- >/dev/null
 
 # Replace (not overwrite) the files: they are read-only after a previous run.
 rm -f /approle/role_id /approle/secret_id
@@ -36,4 +37,4 @@ bao read -field=role_id auth/approle/role/core-api/role-id > /approle/role_id
 bao write -f -field=secret_id auth/approle/role/core-api/secret-id > /approle/secret_id
 # core-api runs as another uid and mounts the volume read-only.
 chmod 0444 /approle/role_id /approle/secret_id
-echo "openbao seeded: policy core-api, approle core-api, 3 secrets"
+echo "openbao seeded: policy core-api, approle core-api, 4 secrets"

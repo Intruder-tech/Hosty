@@ -2,15 +2,15 @@
 
 Single-page progress tracker. **Updated at the end of every logical unit and every phase** as a mandatory step of the development loop (see `CLAUDE.md` → "Progress tracking"). Detailed per-capability status: `docs/IMPLEMENTATION_STATUS.md`.
 
-Last updated: 2026-12-23 · Current phase: **Phase 1 in progress** · Next: **unit 1.10 (distributed rate limiting)**
+Last updated: 2026-12-23 · Current phase: **Phase 2 (Administration)** · Next: **unit 2.1 (OpenAPI contract for the platform API)**
 
 ## Phase overview
 
 | Phase | Name | Status | Completed | Commit |
 |-------|------|--------|-----------|--------|
 | 0 | Repository and architecture foundation | Complete (pushed) | 2026-12-22 | `15f8fd4` |
-| 1 | Core backend foundation | In progress (approved 2026-12-22) | — | per unit, see `git log` |
-| 2 | Administration | Not started | — | — |
+| 1 | Core backend foundation | Complete (pushed) | 2026-12-23 | per unit, see `git log` (last: unit 1.10) |
+| 2 | Administration | In progress | — | — |
 | 3 | AI runtime | Not started | — | — |
 | 4 | Communication | Not started | — | — |
 | 5 | Workflow Studio | Not started | — | — |
@@ -24,21 +24,22 @@ Status values: Not started · In progress · Complete (local) · Complete (pushe
 
 ## Current phase units
 
-Phase 1 units (from `docs/ROADMAP.md`):
+Phase 2 units (provisional, from `docs/ROADMAP.md`; refined as each starts):
 
 | Unit | Scope | Status |
 |------|-------|--------|
-| 1.1 | core-api skeleton, config, logging, health, CI, Docker image + Compose | Complete (pushed) |
-| 1.2 | PostgreSQL + control-plane migrations | Complete (pushed) |
-| 1.3 | Platform-admin authentication + sessions | Complete (pushed) |
-| 1.4a | MFA: TOTP + recovery codes, mandatory for platform admins | Complete (pushed) |
-| 1.4b | Passkeys (WebAuthn) | Complete (pushed) |
-| 1.5 | Authorization core (default deny) | Complete (pushed) |
-| 1.6 | Tamper-evident audit log | Complete (pushed) |
-| 1.7 | Secret store integration | Complete (pushed) |
-| 1.8 | Tenant provisioning | Complete (pushed) |
-| 1.9 | Tenant routing + isolation tests | Complete (pushed) |
-| 1.10 | Distributed rate limiting | Next |
+| 2.1 | OpenAPI contract for the platform API, checked against the router | Next |
+| 2.2 | Organization identities in the tenant database; shared failure lockouts | Not started |
+| 2.3 | Memberships, organization roles, org-realm authorization | Not started |
+| 2.4 | Invitations and the first owner | Not started |
+| 2.5 | Tenant audit chain | Not started |
+| 2.6 | Permission assignment within platform policy | Not started |
+| 2.7 | Step-up for privileged actions | Not started |
+| 2.8 | Organization suspension and reactivation | Not started |
+| 2.9 | Break-glass access | Not started |
+| 2.10 | Generated TypeScript client | Not started |
+
+Phase 1 units (complete): 1.1 skeleton · 1.2 PostgreSQL + migrations · 1.3 platform-admin auth · 1.4a TOTP MFA · 1.4b passkeys · 1.5 authorization · 1.6 audit log · 1.7 secret store · 1.8 tenant provisioning · 1.9 tenant routing · 1.10 rate limiting. All pushed.
 
 ## Blockers
 
@@ -52,7 +53,7 @@ Resolved: B-1 remote authorized (`https://github.com/Intruder-tech/Hosty.git`, `
 
 | # | Decision | Needed by |
 |---|----------|-----------|
-| D-1 | Approve proposed ADR-011..016, ADR-020 and ADR-021 (`docs/DECISIONS.md`) | Unit 1.1 |
+| D-1 | Approve proposed ADR-011..016 and ADR-020..022 (`docs/DECISIONS.md`) | Unit 1.1 |
 | D-2 | Move repo out of OneDrive (ADR-016) | Before unit 1.1 (recommended) |
 | D-3 | Confirm migration tool: goose v3 implemented in unit 1.2 (ADR-013) | Owner review |
 | D-5 | Production hosting provider and India region | Phase 2 (before staging) |
@@ -202,4 +203,26 @@ Resolved: D-4 identity built in-house on vetted libraries (owner, 2026-12-22; AD
   - live stack: core-api starts with the router, readiness ok, no error or warning logs.
 - Known limit (SECURITY.md): tenants can list other tenants' database and role names in the shared catalogs (derived from organization ids, no customer data).
 - Housekeeping: a mutation run killed by the host for low memory left `router.go` mutated and left test databases behind. Both were restored or removed before verification, and the mutation script now uses a 120 s test timeout.
+
+### 2026-12-23 — Unit 1.10 and Phase 1 complete
+
+- New `internal/ratelimit`, following ADR-022 (Proposed):
+  - token buckets in Valkey 9.2.2 through `valkey-go` v1.0.81, one atomic Lua script on Valkey's clock;
+  - hashed keys with expiry;
+  - a failure policy per rule: fail closed, or a per-instance fallback;
+  - lazy connection with background redial and a 250 ms decision timeout;
+  - HTTP middleware returning 429 with `Retry-After`, or 503 when it fails closed.
+- Rules (provisional thresholds), keyed by IPv4 address or IPv6 /64:
+  - `api` on all platform routes (fail local);
+  - `auth` on `/platform/v1/auth/*` (fail closed);
+  - `org-create` on organization creation and retry (fail closed).
+- Config `CORE_API_VALKEY_ADDR` and `CORE_API_VALKEY_TLS`: required, with TLS, in staging and production. The password comes from the store (`core-api/valkey`).
+- Compose `valkey` service: password in a tmpfs config file, no persistence, `noeviction`, non-root, read-only, host port 6380 (6379 is used by a native service in WSL here). New `.env` key `VALKEY_PASSWORD`; the OpenBao seed now writes 4 secrets. CI starts a password-protected Valkey for integration tests. The compose-stack job now checks the 429 and the fail-closed 503 with Valkey stopped.
+- Verified:
+  - 17 rate-limit tests plus config and startup tests; the full suite passes on Windows (`-p 1`: the host was low on memory) and with `-race` on Linux; govulncheck clean;
+  - mutation testing: 20/20 killed after 2 tests were added;
+  - live stack: auth 20×401 then 429 (`Retry-After: 3`); with Valkey stopped, auth 503, `authz/me` 401 and readiness 200; recovery after restart; no secrets in logs.
+- Known limits (SECURITY.md): identity failure lockouts are still per instance (unit 2.2); a Valkey restart refills buckets; no `RateLimit-*` headers yet; thresholds come from load tests later.
+- Housekeeping: the host ran out of memory twice (a killed background run; the WSL VM restarted). The stack was brought back up and OpenBao re-seeded. The race and test scripts now run one package at a time.
+- **Phase 1 complete:** all 11 units validated and pushed. Phase 2 units were drafted in `docs/ROADMAP.md` (provisional). Next: unit 2.1.
 

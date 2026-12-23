@@ -109,20 +109,36 @@ MFA is mandatory: every privileged route requires an `aal` 2 session (`RequireMF
 | Scoped API tokens, short-lived service credentials | 1 |
 | Tenant-scoped DB credentials via secret store | 1 (done, unit 1.8) |
 | Tamper-evident audit trail (ADR-015) | 1 (platform chain done, unit 1.6); tenant chains with the first tenant business events (Phase 2) |
-| Distributed rate limiting (see below) | 1 |
+| Distributed rate limiting (see below) | 1 (done, unit 1.10) |
 | Privileged action re-verification (step-up auth) | 2 |
 | AI action pipeline (`AI_ENGINE.md`) | 3 |
 | Signed webhook verification, replay protection | 4 |
 | Module signing and sandboxing | Later (post-MVP) |
 | Independent security review, pentest | 9 |
 
-## Rate limiting (Approved requirement, thresholds Pending)
+## Rate limiting (Approved requirement, thresholds Pending; mechanism validated in unit 1.10)
 
 Dimensions: global, IP/network risk, auth attempts, organization, user, API credential, endpoint, AI employee, model consumption, tool invocations, workflow executions, concurrent jobs, channels, storage/compute, financial expenditure.
 
 Mechanism: atomic counters / token buckets in Valkey (Lua scripts for atomicity). Per-endpoint failure mode documented: auth, payments, AI spend, outbound messages **fail closed** when the limiter backend is unavailable; read-only low-risk endpoints may degrade to a local in-process limiter. Backpressure, bounded retries with jitter, circuit breakers, timeouts and concurrency caps on every outbound dependency.
 
 Production thresholds will be set from load tests and provider limits; none are invented here.
+
+Implemented (unit 1.10, `internal/ratelimit`, ADR-022 Proposed):
+
+- **Mechanism:** token buckets in Valkey, one atomic Lua script per request. It reads Valkey's own clock, so instances with skewed clocks share one view. Tested: exactly 25 of 200 concurrent requests across two instances pass a burst-25 bucket. Bucket keys are `rl:<rule>:<SHA-256 prefix>`, so no IP address, email or id is stored in Valkey. Each key expires when its bucket would be full again.
+- **Endpoint classes:** limits are keyed by client network (the IPv4 address, or the IPv6 /64; forwarded headers are not trusted until a trusted-proxy configuration exists).
+  - `api`: all platform routes, burst 120 refilling 4/s; fails over to a per-instance bucket when Valkey is unavailable.
+  - `auth`: all `/platform/v1/auth/*` routes, burst 20 refilling 1 every 3 s; **fail closed**.
+  - `org-create`: organization creation and retry, burst 10 refilling 1 every 30 s; **fail closed**.
+
+  These thresholds are provisional.
+- **Fail closed:** a fail-closed rule answers `503` with `Retry-After: 1` when Valkey is down, unreachable at startup, unresponsive (250 ms limiter timeout), refuses the password, or is out of memory. Valkey runs with `noeviction`, so memory pressure refuses writes instead of silently resetting buckets. Each case is tested; the live stack was checked with Valkey stopped (auth `503`, other routes and readiness unaffected, recovery on restart). Over-limit requests get `429` with `Retry-After`.
+- **Credentials:** the Valkey password comes from the secret store (`core-api/valkey`) for each new connection. Outside local and ci a shared Valkey with TLS is mandatory (config refuses to start without it).
+- **Limits:**
+  - Valkey keeps no persistence, so a Valkey restart refills every bucket.
+  - The per-account failure lockouts of unit 1.3 (`identity`: 5 failures per email, 20 per IP, 5 per MFA session in 15 minutes) are still per instance; moving them to Valkey is planned with organization identities (Phase 2, unit 2.2).
+  - No `RateLimit-*` headers are sent yet.
 
 ## Secrets
 

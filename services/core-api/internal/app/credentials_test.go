@@ -77,3 +77,26 @@ func TestRunWithStoreNeedsCredentialFiles(t *testing.T) {
 		t.Fatalf("want store error, got %v", err)
 	}
 }
+
+func TestNewLimiter(t *testing.T) {
+	ctx := context.Background()
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	// Without Valkey (local and ci): in process.
+	l, closeFn, err := newLimiter(ctx, config.Config{}, credentials{}, logger)
+	if err != nil || l == nil {
+		t.Fatalf("in-process limiter: %v", err)
+	}
+	closeFn()
+	// With a store, the Valkey password must be readable at startup.
+	m := secrets.NewMemory()
+	cfg := config.Config{ValkeyAddr: "127.0.0.1:1"}
+	if _, _, err := newLimiter(ctx, cfg, credentials{store: m}, logger); err == nil || !strings.Contains(err.Error(), "valkey password") {
+		t.Fatalf("missing valkey password: %v", err)
+	}
+	_, _ = m.Write(ctx, SecretValkey, map[string]string{"password": "pw"}, -1)
+	l, closeFn, err = newLimiter(ctx, cfg, credentials{store: m}, logger)
+	if err != nil || l == nil {
+		t.Fatalf("shared limiter with Valkey down at startup must still start: %v", err)
+	}
+	closeFn()
+}

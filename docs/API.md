@@ -18,7 +18,7 @@ Status: **Proposed** conventions. No endpoints exist yet.
 | Idempotency | `Idempotency-Key` header required on state-changing POSTs; stored per tenant with response replay |
 | Errors | RFC 9457 `application/problem+json`; no stack traces or internal ids leaked |
 | Pagination | Cursor-based |
-| Limits | Request body size caps, timeouts, rate-limit headers (`RateLimit-*`) |
+| Limits | Request body size caps, timeouts. Rate limits (unit 1.10): `429` with `Retry-After` (seconds) when over a limit; `503` with `Retry-After: 1` when a fail-closed limit (authentication, organization creation) cannot be checked. `RateLimit-*` headers are planned |
 | Versioning | Additive changes within `v1`; breaking changes require new version |
 
 ## Health endpoints (Phase 1 unit 1.1)

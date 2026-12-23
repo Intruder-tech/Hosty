@@ -39,6 +39,21 @@ Docs structure, ADRs, threat model, roadmap, CLAUDE.md, progress.md, docs check 
 
 Org identities (owner/admin/branch/department/employee/customer), memberships, invitations, permission assignment within platform policy, step-up auth for privileged actions, platform admin API, org suspension, break-glass access, OpenAPI contracts + generated client.
 
+Provisional units (drafted at the end of Phase 1, refined as each starts):
+
+| Unit | Scope | Depends on | Acceptance (summary) |
+|------|-------|-----------|----------------------|
+| 2.1 | OpenAPI 3.1 contract for the existing platform API, checked against the router in tests | P1 | Every mounted route documented, none undocumented; contract validated |
+| 2.2 | Organization identities in the tenant database: accounts, Argon2id, org-scoped sessions (sign-in names the organization), MFA; failure lockouts shared through Valkey | 1.9, 1.10 | Sign-in reaches only its organization's database; cross-organization session use refused; lockouts hold across instances |
+| 2.3 | Memberships and organization roles (owner, admin, branch, department, employee, customer); org-realm principals and authorization | 2.2 | Table-driven allow/deny per role; principal's organization comes from the session only |
+| 2.4 | Invitations (single-use, expiring) and the first owner of a new organization | 2.3 | Token reuse, expiry and cross-organization use refused; audited |
+| 2.5 | Tenant audit chain (deferred from 1.8), anchored in the control plane | 2.2 | Tampering detected; anchors verified |
+| 2.6 | Permission assignment within platform policy (custom roles bounded by the catalog) | 2.3 | Cannot grant beyond the catalog or above the assigner |
+| 2.7 | Step-up re-verification for privileged actions | 2.3 | Privileged actions refused without a fresh second factor |
+| 2.8 | Organization suspension and reactivation | 2.3 | Suspended: routing stops, sessions revoked, audited |
+| 2.9 | Break-glass access: time-boxed, approved, audited | 2.7 | No standing access; expiry enforced; every use audited |
+| 2.10 | Generated TypeScript client from the contract | 2.1 | Client builds and matches the contract in CI |
+
 ## Phase 3 — AI runtime
 
 `ai-runtime` service, provider adapters, model profiles and region-aware routing, AI employee identities and lifecycle, tool registry + authorization gateway, action pipeline, metering, knowledge ingestion + pgvector retrieval with scope filters, memory isolation, evaluation suite (incl. prompt-injection cases).

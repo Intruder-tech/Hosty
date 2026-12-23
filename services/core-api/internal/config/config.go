@@ -80,6 +80,12 @@ type Config struct {
 	OpenBaoRoleIDFile   string
 	OpenBaoSecretIDFile string
 	OpenBaoCAFile       string
+
+	// ValkeyAddr (host:port) is the shared rate-limit store. Empty (local
+	// and ci only) keeps limits in process. Required, with TLS, in staging
+	// and production. Its password is read from the secret store.
+	ValkeyAddr string
+	ValkeyTLS  bool
 }
 
 // SecretStoreOpenBao selects OpenBao.
@@ -167,6 +173,9 @@ func Load(lookup LookupFunc) (Config, error) {
 	cfg.OpenBaoSecretIDFile = p.str("OPENBAO_SECRET_ID_FILE", "")
 	cfg.OpenBaoCAFile = p.str("OPENBAO_CA_FILE", "")
 	p.secretStore(&cfg)
+	cfg.ValkeyAddr = p.str("VALKEY_ADDR", "")
+	cfg.ValkeyTLS = p.bool("VALKEY_TLS", false)
+	p.valkey(&cfg)
 	if cfg.TenantClusterURL != "" {
 		if msg := validateDatabaseURL(cfg.TenantClusterURL, cfg.Env); msg != "" {
 			p.fail("TENANT_CLUSTER_URL", msg)
@@ -306,6 +315,24 @@ func (p *parser) secretStore(cfg *Config) {
 	}
 }
 
+// valkey validates the rate-limit store settings: shared limits are
+// mandatory outside local and ci, over TLS.
+func (p *parser) valkey(cfg *Config) {
+	production := cfg.Env == EnvStaging || cfg.Env == EnvProduction
+	if cfg.ValkeyAddr == "" {
+		if production {
+			p.fail("VALKEY_ADDR", "is required outside local and ci (rate limits must be shared by all instances)")
+		}
+		return
+	}
+	if host, port, err := net.SplitHostPort(cfg.ValkeyAddr); err != nil || host == "" || port == "" || strings.Contains(cfg.ValkeyAddr, "@") {
+		p.fail("VALKEY_ADDR", "must be host:port")
+	}
+	if production && !cfg.ValkeyTLS {
+		p.fail("VALKEY_TLS", "must be true outside local and ci")
+	}
+}
+
 type parser struct {
 	lookup LookupFunc
 	errs   []error
@@ -326,6 +353,19 @@ func (p *parser) str(key, def string) string {
 		return v
 	}
 	return def
+}
+
+func (p *parser) bool(key string, def bool) bool {
+	v, ok := p.raw(key)
+	if !ok {
+		return def
+	}
+	b, err := strconv.ParseBool(v)
+	if err != nil {
+		p.fail(key, "must be true or false")
+		return def
+	}
+	return b
 }
 
 func (p *parser) int64(key string, def int64) int64 {

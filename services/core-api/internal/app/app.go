@@ -21,6 +21,7 @@ import (
 	"github.com/Intruder-tech/Hosty/services/core-api/internal/health"
 	"github.com/Intruder-tech/Hosty/services/core-api/internal/httpserver"
 	"github.com/Intruder-tech/Hosty/services/core-api/internal/identity"
+	"github.com/Intruder-tech/Hosty/services/core-api/internal/ratelimit"
 	"github.com/Intruder-tech/Hosty/services/core-api/internal/secrets"
 	"github.com/Intruder-tech/Hosty/services/core-api/internal/tenancy"
 	"github.com/Intruder-tech/Hosty/services/core-api/migrations"
@@ -79,15 +80,28 @@ func Run(ctx context.Context, cfg config.Config, logger *slog.Logger) error {
 	if err != nil {
 		return err
 	}
+	limits, closeLimits, err := newLimiter(ctx, cfg, creds, logger)
+	if err != nil {
+		return err
+	}
+	defer closeLimits()
+	orgCreateLimit := limits.Middleware(orgCreateRule, ratelimit.ClientNetwork)
+	createOrg := enforcer.Require(authz.PlatformOrganizationsCreate, nil)
 	mount := func(r chi.Router) {
-		ids.Routes(r)
-		enforcer.Routes(r, ids.RequireMFA)
-		audit.Routes(r, ids.RequireMFA, enforcer.Require(authz.PlatformAuditLogRead, nil), pool, logger)
-		tenancy.Routes(r, tenancy.Middleware{
-			Authn:  ids.RequireMFA,
-			Read:   enforcer.Require(authz.PlatformOrganizationsRead, nil),
-			Create: enforcer.Require(authz.PlatformOrganizationsCreate, nil),
-		}, orgs, prov, platformActor, logger)
+		r.Group(func(r chi.Router) {
+			r.Use(limits.Middleware(apiRule, ratelimit.ClientNetwork))
+			r.Group(func(r chi.Router) {
+				r.Use(limits.Middleware(authRule, ratelimit.ClientNetwork))
+				ids.Routes(r)
+			})
+			enforcer.Routes(r, ids.RequireMFA)
+			audit.Routes(r, ids.RequireMFA, enforcer.Require(authz.PlatformAuditLogRead, nil), pool, logger)
+			tenancy.Routes(r, tenancy.Middleware{
+				Authn:  ids.RequireMFA,
+				Read:   enforcer.Require(authz.PlatformOrganizationsRead, nil),
+				Create: func(h http.Handler) http.Handler { return orgCreateLimit(createOrg(h)) },
+			}, orgs, prov, platformActor, logger)
+		})
 	}
 	go recorder.LogAnchors(ctx, pool, auditAnchorInterval)
 	if prov != nil {
@@ -157,6 +171,39 @@ const (
 	// routerSweepInterval is how often idle tenant pools are closed.
 	routerSweepInterval = time.Minute
 )
+
+// Rate limits per client network (IPv4 address or IPv6 /64). Provisional
+// thresholds: production values come from load tests (SECURITY.md, "Rate
+// limiting"). Authentication and organization creation fail closed when the
+// shared limiter is unavailable; the general API limit degrades to a
+// per-instance bucket.
+var (
+	apiRule       = ratelimit.Rule{Name: "api", Burst: 120, Every: 250 * time.Millisecond, OnUnavailable: ratelimit.FailLocal}
+	authRule      = ratelimit.Rule{Name: "auth", Burst: 20, Every: 3 * time.Second, OnUnavailable: ratelimit.FailClosed}
+	orgCreateRule = ratelimit.Rule{Name: "org-create", Burst: 10, Every: 30 * time.Second, OnUnavailable: ratelimit.FailClosed}
+)
+
+// newLimiter returns the rate limiter: shared through Valkey when
+// configured (its password from the secret store), otherwise in process
+// (local and ci only; config refuses that elsewhere).
+func newLimiter(ctx context.Context, cfg config.Config, creds credentials, logger *slog.Logger) (*ratelimit.Limiter, func(), error) {
+	if cfg.ValkeyAddr == "" {
+		logger.WarnContext(ctx, "rate limits are per instance: CORE_API_VALKEY_ADDR is not set")
+		return ratelimit.New(nil, logger), func() {}, nil
+	}
+	var password func(context.Context) (string, error)
+	if creds.store != nil {
+		password = secrets.FieldSource(creds.store, SecretValkey, "password", logger)
+		if _, err := password(ctx); err != nil {
+			return nil, nil, fmt.Errorf("read valkey password from the secret store: %w", err)
+		}
+	}
+	v, err := ratelimit.NewValkey(ctx, ratelimit.ValkeyOptions{Addr: cfg.ValkeyAddr, TLS: cfg.ValkeyTLS, Password: password}, logger)
+	if err != nil {
+		return nil, nil, err
+	}
+	return ratelimit.New(v, logger), v.Close, nil
+}
 
 // newProvisioner returns the tenant provisioner, or nil when no tenant
 // cluster is configured. It reads the provisioner password once to fail

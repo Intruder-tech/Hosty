@@ -43,6 +43,34 @@ services:
       retries: 20
     restart: unless-stopped
 
+  valkey:
+    image: valkey/valkey:9.2.2-alpine
+    # Rate-limit state only (unit 1.10): no persistence, and noeviction so
+    # memory pressure makes writes fail (fail-closed rules then refuse)
+    # instead of silently resetting buckets. The password goes into a
+    # config file on tmpfs, not the command line.
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - >-
+        umask 077 && printf 'requirepass %s\n' "$$VALKEY_PASSWORD" > /data/valkey.conf &&
+        exec valkey-server /data/valkey.conf --save "" --appendonly no
+        --maxmemory 64mb --maxmemory-policy noeviction
+    environment:
+      VALKEY_PASSWORD: ${VALKEY_PASSWORD:?set in .env}
+    user: "999:1000"
+    tmpfs:
+      - /data:uid=999,gid=1000,mode=0700
+    ports:
+      # Host port 6380: 6379 is often taken by a native Redis/Valkey.
+      - "127.0.0.1:6380:6379"
+    <<: *hardening
+    healthcheck:
+      test: ["CMD-SHELL", "VALKEYCLI_AUTH=\"$$VALKEY_PASSWORD\" valkey-cli ping | grep -q PONG"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+
   core-api-migrate:
     build:
       context: ../../services/core-api
@@ -82,6 +110,7 @@ services:
       CP_APP_PASSWORD: ${CP_APP_PASSWORD:?set in .env}
       MFA_ENCRYPTION_KEY: ${MFA_ENCRYPTION_KEY:?set in .env}
       TENANT_PROVISIONER_PASSWORD: ${TENANT_PROVISIONER_PASSWORD:?set in .env}
+      VALKEY_PASSWORD: ${VALKEY_PASSWORD:?set in .env}
     volumes:
       - ./openbao/init.sh:/init/init.sh:ro
       - openbao-approle:/approle
@@ -104,6 +133,8 @@ services:
       CORE_API_OPENBAO_SECRET_ID_FILE: /run/openbao/secret_id
       # Tenant provisioning (unit 1.8); the password comes from OpenBao.
       CORE_API_TENANT_CLUSTER_URL: "postgres://tenant_provisioner@postgres:5432/postgres?sslmode=disable"
+      # Shared rate limits (unit 1.10); the password comes from OpenBao.
+      CORE_API_VALKEY_ADDR: "valkey:6379"
       # Passkeys for the local admin app (apps/platform-admin on :3000).
       CORE_API_WEBAUTHN_RP_ID: ${WEBAUTHN_RP_ID:-localhost}
       CORE_API_WEBAUTHN_ORIGINS: ${WEBAUTHN_ORIGINS:-http://localhost:3000}
@@ -117,6 +148,8 @@ services:
         condition: service_completed_successfully
       openbao-init:
         condition: service_completed_successfully
+      valkey:
+        condition: service_healthy
     restart: unless-stopped
 
 volumes:
