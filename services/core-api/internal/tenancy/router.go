@@ -70,6 +70,11 @@ type Router struct {
 
 	mu    sync.Mutex
 	pools map[string]*tenantPool
+	// tamperSeen holds the last broken-chain finding per organization, so
+	// each is logged and recorded once.
+	tamperSeen map[string]string
+	// anchorMax bounds the entries AnchorAudit verifies per call.
+	anchorMax int64
 }
 
 type tenantPool struct {
@@ -112,7 +117,7 @@ func NewRouter(store *Store, o RouterOptions, logger *slog.Logger) (*Router, err
 	if o.MinMigration < 0 {
 		return nil, errors.New("tenancy: MinMigration must not be negative")
 	}
-	return &Router{store: store, opts: o, logger: logger, now: time.Now, pools: map[string]*tenantPool{}}, nil
+	return &Router{store: store, opts: o, logger: logger, now: time.Now, pools: map[string]*tenantPool{}, tamperSeen: map[string]string{}, anchorMax: anchorMaxEntries}, nil
 }
 
 // TenantOf returns the organization id of an organization-realm principal.
@@ -250,14 +255,34 @@ func (r *Router) active(ctx context.Context, orgID string) (Names, error) {
 	return n, nil
 }
 
-// open creates the organization's pool. The role and database come from the
-// names derived from the organization id, never from the stored secret, so
-// a wrong secret can only fail to sign in.
+// open creates the organization's pool.
 func (r *Router) open(ctx context.Context, orgID string) (*pgxpool.Pool, error) {
 	n, err := r.active(ctx, orgID)
 	if err != nil {
 		return nil, err
 	}
+	pc, err := r.poolConfig(orgID, n)
+	if err != nil {
+		return nil, err
+	}
+	pool, err := pgxpool.NewWithConfig(ctx, pc)
+	if err != nil {
+		return nil, err
+	}
+	// Fail now, not at the first query, if the tenant cannot be reached.
+	if err := pool.Ping(ctx); err != nil {
+		pool.Close()
+		return nil, err
+	}
+	return pool, nil
+}
+
+// poolConfig returns the connection settings of the organization's runtime
+// role. The role and database come from the names derived from the
+// organization id, never from the stored secret, so a wrong secret can only
+// fail to sign in. AfterConnect refuses a database that does not identify
+// as the organization.
+func (r *Router) poolConfig(orgID string, n Names) (*pgxpool.Config, error) {
 	pc, err := pgxpool.ParseConfig(r.opts.Cluster.URL)
 	if err != nil {
 		return nil, errors.New("tenancy: invalid cluster url")
@@ -295,16 +320,7 @@ func (r *Router) open(ctx context.Context, orgID string) (*pgxpool.Pool, error) 
 		}
 		return nil
 	}
-	pool, err := pgxpool.NewWithConfig(ctx, pc)
-	if err != nil {
-		return nil, err
-	}
-	// Fail now, not at the first query, if the tenant cannot be reached.
-	if err := pool.Ping(ctx); err != nil {
-		pool.Close()
-		return nil, err
-	}
-	return pool, nil
+	return pc, nil
 }
 
 // evictLRULocked closes the least recently used pools beyond MaxPools,

@@ -85,16 +85,16 @@ func TestValidate(t *testing.T) {
 	for name, mutate := range cases {
 		e := sampleEntry()
 		mutate(&e)
-		if err := e.validate(); err == nil {
+		if err := e.validate(Platform.actors); err == nil {
 			t.Errorf("%s: invalid entry accepted", name)
 		}
 	}
 	e := sampleEntry()
-	if err := e.validate(); err != nil {
+	if err := e.validate(Platform.actors); err != nil {
 		t.Fatalf("valid entry rejected: %v", err)
 	}
 	e.IP = ""
-	if err := e.validate(); err != nil {
+	if err := e.validate(Platform.actors); err != nil {
 		t.Fatalf("empty ip rejected: %v", err)
 	}
 }
@@ -124,6 +124,47 @@ func TestParseAnchor(t *testing.T) {
 	for _, bad := range []string{"", "12", "x:" + h, "-1:" + h, "12:abcd", "12:" + strings.Repeat("zz", 32)} {
 		if _, err := ParseAnchor(bad); err == nil {
 			t.Errorf("ParseAnchor(%q) accepted", bad)
+		}
+	}
+}
+
+func TestTenantGenesisBindsTheOrganization(t *testing.T) {
+	a := "01a2a38d-0000-7000-8000-00000000000a"
+	if !bytes.Equal(TenantGenesis(a), TenantGenesis(strings.ToUpper(a))) {
+		t.Fatal("genesis must not depend on the id's letter case")
+	}
+	if bytes.Equal(TenantGenesis(a), TenantGenesis("01a2a38d-0000-7000-8000-00000000000b")) {
+		t.Fatal("two organizations share a genesis")
+	}
+	if bytes.Equal(TenantGenesis(a), Platform.Genesis()) || !bytes.Equal(Platform.Genesis(), make([]byte, 32)) {
+		t.Fatal("platform genesis must be the zero hash, distinct from tenant ones")
+	}
+	// Genesis returns a copy.
+	g := TenantChain(a).Genesis()
+	g[0] ^= 1
+	if bytes.Equal(g, TenantChain(a).Genesis()) {
+		t.Fatal("Genesis exposes the chain's hash")
+	}
+}
+
+func TestActorTypesArePerChain(t *testing.T) {
+	e := sampleEntry()
+	e.ActorType = ActorOrgUser
+	if err := e.validate(Platform.actors); err == nil {
+		t.Fatal("org_user accepted on the platform chain")
+	}
+	if err := e.validate(TenantChain("01a2a38d-0000-7000-8000-00000000000a").actors); err != nil {
+		t.Fatalf("org_user refused on a tenant chain: %v", err)
+	}
+}
+
+// VerifyFrom refuses a seq 0 anchor other than the genesis, and a negative
+// one, before reading the log.
+func TestVerifyFromChecksTheGenesisAnchor(t *testing.T) {
+	c := TenantChain("01a2a38d-0000-7000-8000-00000000000a")
+	for _, a := range []Anchor{{Seq: 0, Hash: make([]byte, 32)}, {Seq: -1, Hash: c.Genesis()}} {
+		if _, err := c.VerifyFrom(t.Context(), nil, a, 0); !IsTampered(err) {
+			t.Fatalf("anchor %+v: %v", a, err)
 		}
 	}
 }

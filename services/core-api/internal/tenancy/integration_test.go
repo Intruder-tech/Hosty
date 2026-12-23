@@ -224,7 +224,7 @@ func TestProvisionCreatesIsolatedTenant(t *testing.T) {
 	}
 	got := e.get(t, o.ID)
 	if got.Status != StatusActive || got.Provisioning.MigrationStatus != MigrationSucceeded ||
-		got.Provisioning.MigrationVersion != 1 || got.Provisioning.Attempts != 1 || got.Provisioning.ProvisionedAt == nil ||
+		got.Provisioning.MigrationVersion != shippedVersion(t) || got.Provisioning.Attempts != 1 || got.Provisioning.ProvisionedAt == nil ||
 		got.Provisioning.LastError != "" {
 		t.Fatalf("after provisioning: %+v", got)
 	}
@@ -359,7 +359,7 @@ func TestProvisionIsIdempotent(t *testing.T) {
 	got := e.get(t, o.ID)
 	n, _ := NamesFor(o.ID)
 	s, _ := e.sec.Read(ctx, n.SecretPath)
-	if got.Status != StatusActive || got.Provisioning.Attempts != 2 || got.Provisioning.MigrationVersion != 1 || s.Version != 1 {
+	if got.Status != StatusActive || got.Provisioning.Attempts != 2 || got.Provisioning.MigrationVersion != shippedVersion(t) || s.Version != 1 {
 		t.Fatalf("second run: %+v secret v%d", got, s.Version)
 	}
 	app, err := e.appConn(t, o.ID, "")

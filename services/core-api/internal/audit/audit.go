@@ -1,8 +1,12 @@
-// Package audit writes and verifies the tamper-evident platform audit log
-// (ADR-015): an append-only hash chain in the control plane.
+// Package audit writes and verifies tamper-evident audit logs (ADR-015):
+// append-only hash chains. The platform chain lives in the control plane;
+// each organization has its own chain in its tenant database (TenantChain),
+// anchored in the control plane.
 //
-// Entry n stores H(n) = SHA-256(encode(entry n) || H(n-1)), with H(0) all
-// zeros. The encoding is versioned and length-prefixed, so no two different
+// Entry n stores H(n) = SHA-256(encode(entry n) || H(n-1)). H(0), the
+// genesis hash, is all zeros for the platform chain and binds a tenant
+// chain to its organization, so one organization's entries never verify
+// in another's chain. The encoding is versioned and length-prefixed, so no two different
 // entries encode to the same bytes. Changing, removing or reordering any
 // entry breaks every later hash and is found by Verify. Removing entries
 // from the end is caught by the head row, and rewriting the whole chain
@@ -12,6 +16,7 @@
 package audit
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/binary"
@@ -21,6 +26,8 @@ import (
 	"log/slog"
 	"net/netip"
 	"regexp"
+	"slices"
+	"strings"
 	"time"
 	"unicode/utf8"
 
@@ -33,10 +40,47 @@ import (
 // Actor types.
 const (
 	ActorPlatformAdmin = "platform_admin"
+	ActorOrgUser       = "org_user" // tenant chains only
 	ActorAnonymous     = "anonymous"
 	ActorOperator      = "operator" // the core-api admin CLI (schema owner)
 	ActorSystem        = "system"
 )
+
+// Chain names one hash chain: its log and head tables, the function that
+// locks its head, its genesis hash and the actor types it accepts.
+type Chain struct {
+	log, head, lockHead string
+	genesis             []byte
+	actors              []string
+}
+
+// Platform is the platform audit chain in the control plane.
+var Platform = Chain{
+	log: "platform_audit_log", head: "platform_audit_head", lockHead: "platform_audit_lock_head",
+	genesis: make([]byte, 32),
+	actors:  []string{ActorPlatformAdmin, ActorAnonymous, ActorOperator, ActorSystem},
+}
+
+// TenantChain is organization orgID's audit chain, kept in its own tenant
+// database (tenant migration 00002).
+func TenantChain(orgID string) Chain {
+	return Chain{
+		log: "audit_log", head: "audit_head", lockHead: "audit_lock_head",
+		genesis: TenantGenesis(orgID),
+		actors:  []string{ActorOrgUser, ActorPlatformAdmin, ActorAnonymous, ActorOperator, ActorSystem},
+	}
+}
+
+// TenantGenesis is H(0) of organization orgID's chain: SHA-256 of
+// "hosty-tenant-audit-v1:" and the lowercase organization id, as the tenant
+// migration computes it from tenant_identity.
+func TenantGenesis(orgID string) []byte {
+	h := sha256.Sum256([]byte("hosty-tenant-audit-v1:" + strings.ToLower(orgID)))
+	return h[:]
+}
+
+// Genesis returns the chain's H(0).
+func (c Chain) Genesis() []byte { return bytes.Clone(c.genesis) }
 
 // Outcomes.
 const (
@@ -70,10 +114,8 @@ type Entry struct {
 
 var actionPattern = regexp.MustCompile(`^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*){1,3}$`)
 
-func (e *Entry) validate() error {
-	switch e.ActorType {
-	case ActorPlatformAdmin, ActorAnonymous, ActorOperator, ActorSystem:
-	default:
+func (e *Entry) validate(actors []string) error {
+	if !slices.Contains(actors, e.ActorType) {
 		return fmt.Errorf("audit: invalid actor type %q", e.ActorType)
 	}
 	switch e.Outcome {
@@ -152,13 +194,18 @@ type Beginner interface {
 	Begin(ctx context.Context) (pgx.Tx, error)
 }
 
+// Append adds e to the platform chain; see Chain.Append.
+func Append(ctx context.Context, tx pgx.Tx, e Entry) (Entry, error) {
+	return Platform.Append(ctx, tx, e)
+}
+
 // Append adds e to the chain inside tx, so the record commits or rolls back
 // with the change it describes. It locks the chain head until tx ends.
-func Append(ctx context.Context, tx pgx.Tx, e Entry) (Entry, error) {
+func (c Chain) Append(ctx context.Context, tx pgx.Tx, e Entry) (Entry, error) {
 	if e.RequestID == "" {
 		e.RequestID = httpserver.RequestID(ctx)
 	}
-	if err := e.validate(); err != nil {
+	if err := e.validate(c.actors); err != nil {
 		return Entry{}, err
 	}
 	details, err := canonicalDetails(e.Details)
@@ -168,7 +215,7 @@ func Append(ctx context.Context, tx pgx.Tx, e Entry) (Entry, error) {
 	var headSeq int64
 	var headHash []byte
 	var ts time.Time
-	if err := tx.QueryRow(ctx, `SELECT seq, hash, ts FROM platform_audit_lock_head()`).Scan(&headSeq, &headHash, &ts); err != nil {
+	if err := tx.QueryRow(ctx, `SELECT seq, hash, ts FROM `+c.lockHead+`()`).Scan(&headSeq, &headHash, &ts); err != nil {
 		return Entry{}, fmt.Errorf("audit: lock head: %w", err)
 	}
 	e.Seq = headSeq + 1
@@ -176,7 +223,7 @@ func Append(ctx context.Context, tx pgx.Tx, e Entry) (Entry, error) {
 	e.PrevHash = headHash
 	e.Hash = computeHash(&e, details)
 	if _, err := tx.Exec(ctx, `
-		INSERT INTO platform_audit_log
+		INSERT INTO `+c.log+`
 		  (seq, occurred_at, actor_type, actor_id, action, outcome, target_type, target_id, request_id, ip, details, prev_hash, hash)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
 		e.Seq, e.OccurredAt, e.ActorType, e.ActorID, e.Action, e.Outcome, e.TargetType, e.TargetID,
@@ -211,9 +258,14 @@ func (r *Recorder) Record(ctx context.Context, e Entry) error {
 	return err
 }
 
-// Head returns the chain head.
+// Head returns the platform chain head.
 func Head(ctx context.Context, db DB) (seq int64, hash []byte, err error) {
-	err = db.QueryRow(ctx, `SELECT seq, hash FROM platform_audit_head WHERE id = 1`).Scan(&seq, &hash)
+	return Platform.Head(ctx, db)
+}
+
+// Head returns the chain head.
+func (c Chain) Head(ctx context.Context, db DB) (seq int64, hash []byte, err error) {
+	err = db.QueryRow(ctx, `SELECT seq, hash FROM `+c.head+` WHERE id = 1`).Scan(&seq, &hash)
 	return seq, hash, err
 }
 

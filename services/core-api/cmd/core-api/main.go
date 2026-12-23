@@ -209,15 +209,18 @@ func operatorName() string {
 	return "unknown"
 }
 
-// runAudit verifies the audit chain with the runtime (read-only) role.
+// runAudit verifies the platform audit chain, or with -org an
+// organization's chain against its control-plane anchors, with the runtime
+// (read-only) roles.
 func runAudit(ctx context.Context, cfg config.Config, args []string, out io.Writer, logger *slog.Logger) int {
-	usage := "usage: core-api audit verify [-anchor <seq>:<sha256 hex>]..."
+	usage := "usage: core-api audit verify [-anchor <seq>:<sha256 hex>]... | core-api audit verify -org <organization id>"
 	if len(args) == 0 || args[0] != "verify" {
 		fmt.Fprintln(os.Stderr, usage)
 		return 2
 	}
 	var anchors []audit.Anchor
 	fs := flag.NewFlagSet("audit verify", flag.ContinueOnError)
+	org := fs.String("org", "", "verify this organization's audit chain against its control-plane anchors")
 	fs.Func("anchor", "a <seq>:<sha256 hex> pair recorded outside the database (repeatable)", func(s string) error {
 		a, err := audit.ParseAnchor(s)
 		if err == nil {
@@ -225,9 +228,13 @@ func runAudit(ctx context.Context, cfg config.Config, args []string, out io.Writ
 		}
 		return err
 	})
-	if err := fs.Parse(args[1:]); err != nil || fs.NArg() != 0 {
+	if err := fs.Parse(args[1:]); err != nil || fs.NArg() != 0 || (*org != "" && len(anchors) > 0) {
 		fmt.Fprintln(os.Stderr, usage)
 		return 2
+	}
+	if *org != "" {
+		rep, err := app.VerifyTenantAudit(ctx, cfg, *org, logger)
+		return reportVerify(out, logger, rep, err)
 	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 	defer cancel()
@@ -243,6 +250,11 @@ func runAudit(ctx context.Context, cfg config.Config, args []string, out io.Writ
 	}
 	defer conn.Close(context.WithoutCancel(ctx))
 	rep, err := audit.Verify(ctx, conn, anchors)
+	return reportVerify(out, logger, rep, err)
+}
+
+// reportVerify prints a verification result and returns the exit code.
+func reportVerify(out io.Writer, logger *slog.Logger, rep audit.Report, err error) int {
 	switch {
 	case audit.IsTampered(err):
 		logger.Error("audit chain verification FAILED", "error", err.Error())

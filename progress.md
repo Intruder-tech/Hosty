@@ -2,7 +2,7 @@
 
 Single-page progress tracker. **Updated at the end of every logical unit and every phase** as a mandatory step of the development loop (see `CLAUDE.md` → "Progress tracking"). Detailed per-capability status: `docs/IMPLEMENTATION_STATUS.md`.
 
-Last updated: 2026-12-23 · Current phase: **Phase 2 (Administration)** · Next: **unit 2.2c (organization accounts and sign-in)**
+Last updated: 2026-12-24 · Current phase: **Phase 2 (Administration)** · Next: **unit 2.2c (organization accounts and sign-in)**
 
 ## Phase overview
 
@@ -35,7 +35,7 @@ Phase 2 units (provisional, from `docs/ROADMAP.md`; refined as each starts):
 | 2.2d | Organization MFA | Not started |
 | 2.3 | Memberships, organization roles, org-realm authorization | Not started |
 | 2.4 | Invitations and the first owner | Not started |
-| 2.5 | Tenant audit chain | Not started |
+| 2.5 | Tenant audit chain (done before 2.2c) | Complete (pushed) |
 | 2.6 | Permission assignment within platform policy | Not started |
 | 2.7 | Step-up for privileged actions | Not started |
 | 2.8 | Organization suspension and reactivation | Not started |
@@ -265,4 +265,12 @@ Resolved: D-4 identity built in-house on vetted libraries (owner, 2026-12-22; AD
   - outcomes are recorded and audited (`tenancy.migration.succeeded` / `failed`); a failure is retried after 10 minutes, an interruption at once;
   - `RouterOptions.MinMigration` refuses tenants on an older schema; core-api sets it to the shipped version.
 - Verified: 7 new integration tests plus a unit test; full suite passes; mutation testing 17/18 killed after 2 tests were added (1 equivalent).
+
+### 2026-12-24 — Unit 2.5 Tenant audit chain (ahead of 2.2c)
+
+- Unit 2.2b CI run 51408258908 green (core-api with `-race`, docs, compose stack).
+- Unit 2.5 was done before 2.2c, so organization sign-in can be audited in the organization's own chain. The order change is recorded in ROADMAP.
+- Each tenant database now holds its organization's audit chain (tenant migration 00002). It has the same design as the platform chain, and its genesis hash is bound to the organization id. The 2.2b sweep upgrades existing tenants to it.
+- Every minute, core-api verifies 50 active chains from their last anchor and anchors each head in the control plane (`tenant_audit_anchors`, migration 00007, append-only). A broken chain is logged and recorded in the platform audit log. `core-api audit verify -org` runs a full verification.
+- Verified: 11 new integration tests and 4 unit tests; full suite passes; mutation testing 19/20 killed (the survivor only affects performance).
 

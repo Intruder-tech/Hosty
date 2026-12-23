@@ -80,6 +80,7 @@ func Run(ctx context.Context, cfg config.Config, logger *slog.Logger) error {
 			return err
 		}
 		go router.Run(ctx, routerSweepInterval)
+		go router.RunAnchors(ctx, tenantAnchorInterval, tenantAnchorBatch)
 	}
 
 	ln, err := net.Listen("tcp", cfg.HTTPAddr)
@@ -201,6 +202,11 @@ const (
 	provisionInterval = 30 * time.Second
 	// routerSweepInterval is how often idle tenant pools are closed.
 	routerSweepInterval = time.Minute
+	// Every tenantAnchorInterval, the audit chains of the next
+	// tenantAnchorBatch active organizations are verified from their last
+	// anchor and anchored in the control plane.
+	tenantAnchorInterval = time.Minute
+	tenantAnchorBatch    = 50
 )
 
 // Rate limits per client network (IPv4 address or IPv6 /64). Provisional
