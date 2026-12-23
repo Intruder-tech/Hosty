@@ -641,6 +641,57 @@ paths:
         "404": { $ref: "#/components/responses/NotFound" }
         "429": { $ref: "#/components/responses/TooManyRequests" }
         "503": { $ref: "#/components/responses/Unavailable" }
+  /platform/v1/organizations/{id}/owner-invitation:
+    post:
+      tags: [organizations]
+      operationId: inviteOrganizationOwner
+      summary: Invite the first owner
+      description: |
+        Requires `aal` 2 and `platform.organizations.invite_owner`. Issues a
+        single-use invitation (72 hours) for the organization's first owner.
+        Allowed only while the organization has no owner (409 afterwards), so
+        the platform keeps no standing way in; issuing again revokes the
+        previous pending owner invitation. Recorded in the platform chain and
+        the organization's chain. The token is returned once; until
+        invitations are delivered by email, the admin hands it to the invitee.
+      x-required-permission: platform.organizations.invite_owner
+      parameters:
+        - $ref: "#/components/parameters/OrganizationID"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [email]
+              properties:
+                email: { type: string }
+      responses:
+        "201":
+          description: Invitation issued.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [invitation, token]
+                properties:
+                  invitation:
+                    type: object
+                    required: [id, email, role, expires_at]
+                    properties:
+                      id: { type: string, format: uuid }
+                      email: { type: string }
+                      role: { type: string, enum: [owner] }
+                      expires_at: { type: string, format: date-time }
+                  token: { type: string, description: Shown once. }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "429": { $ref: "#/components/responses/TooManyRequests" }
+        "503": { $ref: "#/components/responses/Unavailable" }
   /platform/v1/organizations/{id}/provision:
     post:
       tags: [organizations]
@@ -712,6 +763,48 @@ paths:
         "400": { $ref: "#/components/responses/BadRequest" }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/CrossSite" }
+        "415": { $ref: "#/components/responses/NotJSON" }
+        "429": { $ref: "#/components/responses/TooManyRequests" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+  /org/v1/auth/invitations/accept:
+    post:
+      tags: [org-auth]
+      operationId: orgAcceptInvitation
+      summary: Accept an invitation
+      description: |
+        Creates the invited account with the given password (15-256
+        characters), with the role and scope of the invitation, and opens a
+        password-only session (`aal` 1) so the account enrolls its second
+        factor straight away. A used, revoked, expired or unknown token
+        returns 401; 20 such failures per client address in 15 minutes lock
+        the address out. 409 when the email already has an account (the
+        invitation stays pending).
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [token, password]
+              properties:
+                token: { type: string }
+                password: { type: string }
+      responses:
+        "200":
+          description: Account created; sets the organization session cookie.
+          headers:
+            Set-Cookie:
+              $ref: "#/components/headers/OrgSessionCookie"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OrgSessionInfo"
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/CrossSite" }
+        "409": { $ref: "#/components/responses/Conflict" }
         "415": { $ref: "#/components/responses/NotJSON" }
         "429": { $ref: "#/components/responses/TooManyRequests" }
         "503": { $ref: "#/components/responses/Unavailable" }

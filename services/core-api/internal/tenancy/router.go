@@ -150,6 +150,19 @@ func (r *Router) AcquireForSignIn(ctx context.Context, orgID string) (*pgxpool.C
 	return r.acquire(ctx, orgID)
 }
 
+// AcquireForOnboarding returns a connection to organization orgID's
+// database for platform onboarding (the first owner's invitation, unit
+// 2.4), which the caller has authorized for that organization. It may be
+// used only to check whether the organization has an owner and to issue
+// or revoke invitations: platform admins have no standing access to tenant
+// data.
+func (r *Router) AcquireForOnboarding(ctx context.Context, orgID string) (*pgxpool.Conn, error) {
+	if !uuidPattern.MatchString(orgID) {
+		return nil, ErrTenantUnavailable
+	}
+	return r.acquire(ctx, orgID)
+}
+
 func (r *Router) acquire(ctx context.Context, orgID string) (*pgxpool.Conn, error) {
 	for attempt := 0; ; attempt++ {
 		tp, err := r.pool(ctx, orgID)

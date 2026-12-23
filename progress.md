@@ -2,7 +2,7 @@
 
 Single-page progress tracker. **Updated at the end of every logical unit and every phase** as a mandatory step of the development loop (see `CLAUDE.md` → "Progress tracking"). Detailed per-capability status: `docs/IMPLEMENTATION_STATUS.md`.
 
-Last updated: 2026-12-24 · Current phase: **Phase 2 (Administration)** · Next: **unit 2.4 (invitations and the first owner)**
+Last updated: 2026-12-24 · Current phase: **Phase 2 (Administration)** · Next: **unit 2.4b (invitations by organization members)**
 
 ## Phase overview
 
@@ -34,7 +34,8 @@ Phase 2 units (provisional, from `docs/ROADMAP.md`; refined as each starts):
 | 2.2c | Organization accounts, sign-in and sessions | Complete (pushed) |
 | 2.2d | Organization MFA | Complete (pushed) |
 | 2.3 | Memberships, organization roles, org-realm authorization | Complete (pushed) |
-| 2.4 | Invitations and the first owner | Next |
+| 2.4a | First owner and invitation acceptance | Complete (pushed) |
+| 2.4b | Invitations by organization members, revocation, listing | Next |
 | 2.5 | Tenant audit chain (done before 2.2c) | Complete (pushed) |
 | 2.6 | Permission assignment within platform policy | Not started |
 | 2.7 | Step-up for privileged actions | Not started |
@@ -299,3 +300,13 @@ Resolved: D-4 identity built in-house on vetted libraries (owner, 2026-12-22; AD
 - New read API: `/org/v1/authz/{me,catalog}`, `/org/v1/branches`, `/org/v1/departments`, `/org/v1/members`.
 - Deferred, with reasons in SECURITY.md: revoking sessions when an account is disabled, and the organization-admin MFA reset (both need account administration, units 2.6 and 2.7).
 - Verified: table-driven policy test, 4 integration tests; full suite passes; mutation testing 12/12 killed; govulncheck clean.
+
+### 2026-12-24 — Unit 2.4a First owner and invitation acceptance
+
+- Unit 2.3 is green in CI (run 51425773385).
+- Unit 2.4 is split in two. 2.4a covers the first owner and accepting invitations; 2.4b covers invitations issued by organization members (ROADMAP updated).
+- An account can now be created only by accepting an invitation (tenant migration 00006). A database function creates the account and its membership, so the runtime role still cannot insert accounts itself.
+- A platform admin can invite an organization's first owner, and only while it has none. The token is returned once, because email delivery arrives in Phase 4.
+- Accepting an invitation opens a password-only session, so the new owner enrolls MFA at once.
+- Found and fixed during testing: acceptance skipped the minimum password length.
+- Verified: 8 tests, full suite passes, mutation testing 13/14 killed (1 equivalent), govulncheck clean.

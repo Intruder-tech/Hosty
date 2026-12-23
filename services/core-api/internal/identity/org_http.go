@@ -44,6 +44,7 @@ func (s *OrgService) Routes(r chi.Router) {
 	r.Route("/org/v1/auth", func(r chi.Router) {
 		r.Use(noStore, csrfGuard)
 		r.Post("/login", s.handleLogin)
+		r.Post("/invitations/accept", s.handleAcceptInvitation)
 		r.Group(func(r chi.Router) {
 			r.Use(s.RequireSession)
 			r.Get("/session", s.handleSession)

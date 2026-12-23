@@ -22,6 +22,7 @@ import (
 	"github.com/Intruder-tech/Hosty/services/core-api/internal/health"
 	"github.com/Intruder-tech/Hosty/services/core-api/internal/httpserver"
 	"github.com/Intruder-tech/Hosty/services/core-api/internal/identity"
+	"github.com/Intruder-tech/Hosty/services/core-api/internal/invitation"
 	"github.com/Intruder-tech/Hosty/services/core-api/internal/org"
 	"github.com/Intruder-tech/Hosty/services/core-api/internal/ratelimit"
 	"github.com/Intruder-tech/Hosty/services/core-api/internal/secrets"
@@ -130,7 +131,7 @@ func newPlatform(ctx context.Context, cfg config.Config, creds credentials, pool
 	// are served only once the sweep has brought their schema to the
 	// version this binary ships.
 	var router *tenancy.Router
-	var tenants identity.TenantConnector = noTenants{}
+	var tenants tenantConnector = noTenants{}
 	if prov != nil {
 		router, err = tenancy.NewRouter(orgs, tenancy.RouterOptions{
 			Cluster:      tenancy.Cluster{Name: tenantCluster, URL: cfg.TenantClusterURL},
@@ -164,6 +165,8 @@ func newPlatform(ctx context.Context, cfg config.Config, creds credentials, pool
 		return platform{}, err
 	}
 	orgSvc := org.New(tenants, az, logger)
+	invites := invitation.New(pool, tenants, invitation.DefaultTTL, logger)
+	inviteOwner := enforcer.Require(authz.PlatformOrganizationsInviteOwner, nil)
 	orgAuthn := func(h http.Handler) http.Handler { return orgIDs.RequireSession(orgIDs.RequireMFA(h)) }
 	orgCreateLimit := limits.Middleware(orgCreateRule, ratelimit.ClientNetwork)
 	createOrg := enforcer.Require(authz.PlatformOrganizationsCreate, nil)
@@ -177,6 +180,7 @@ func newPlatform(ctx context.Context, cfg config.Config, creds credentials, pool
 			})
 			enforcer.Routes(r, ids.RequireMFA)
 			orgSvc.Routes(r, orgAuthn)
+			invitation.Routes(r, func(h http.Handler) http.Handler { return ids.RequireMFA(inviteOwner(h)) }, invites, platformActor, logger)
 			audit.Routes(r, ids.RequireMFA, enforcer.Require(authz.PlatformAuditLogRead, nil), pool, logger)
 			tenancy.Routes(r, tenancy.Middleware{
 				Authn:  ids.RequireMFA,
@@ -188,6 +192,13 @@ func newPlatform(ctx context.Context, cfg config.Config, creds credentials, pool
 	return platform{mount: mount, recorder: recorder, orgs: orgs, prov: prov, router: router, close: closeAll}, nil
 }
 
+// tenantConnector is what the organization modules need from the tenant
+// router: connections for sign-in, for principals and for onboarding.
+type tenantConnector interface {
+	identity.TenantConnector
+	invitation.Onboarder
+}
+
 // noTenants answers for a server without a tenant cluster: no organization
 // database is reachable.
 type noTenants struct{}
@@ -197,6 +208,10 @@ func (noTenants) AcquireForSignIn(context.Context, string) (*pgxpool.Conn, error
 }
 
 func (noTenants) Acquire(context.Context, authz.Principal) (*pgxpool.Conn, error) {
+	return nil, tenancy.ErrTenantUnavailable
+}
+
+func (noTenants) AcquireForOnboarding(context.Context, string) (*pgxpool.Conn, error) {
 	return nil, tenancy.ErrTenantUnavailable
 }
 

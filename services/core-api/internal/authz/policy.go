@@ -11,6 +11,9 @@ const (
 	PlatformOrganizationsCreate Action = "platform.organizations.create"
 	PlatformOrganizationsSusp   Action = "platform.organizations.suspend"
 	PlatformAuditLogRead        Action = "platform.audit_log.read"
+	// PlatformOrganizationsInviteOwner invites the first owner of an
+	// organization that has none (unit 2.4).
+	PlatformOrganizationsInviteOwner Action = "platform.organizations.invite_owner"
 )
 
 // Organization realm actions (unit 2.3). Every one needs aal 2: MFA is
@@ -67,6 +70,7 @@ func DefaultPolicy() Policy {
 			{Name: PlatformOrganizationsCreate, MinAAL: 2, Description: "Create (provision) an organization"},
 			{Name: PlatformOrganizationsSusp, MinAAL: 2, Description: "Suspend or reactivate an organization"},
 			{Name: PlatformAuditLogRead, MinAAL: 2, Description: "Read the platform audit log"},
+			{Name: PlatformOrganizationsInviteOwner, MinAAL: 2, Description: "Invite the first owner of an organization without one"},
 			{Name: OrgCatalogRead, MinAAL: 2, Description: "Read the organization permission catalog"},
 			{Name: OrgBranchesRead, MinAAL: 2, Description: "View branches"},
 			{Name: OrgDepartmentsRead, MinAAL: 2, Description: "View departments"},
@@ -79,6 +83,7 @@ func DefaultPolicy() Policy {
 				{Action: PlatformOrganizationsCreate},
 				{Action: PlatformOrganizationsSusp},
 				{Action: PlatformAuditLogRead},
+				{Action: PlatformOrganizationsInviteOwner},
 			}},
 			{Name: RoleOrgOwner, Realm: RealmOrg, Grants: []Grant{
 				{Action: OrgCatalogRead}, {Action: OrgBranchesRead}, {Action: OrgDepartmentsRead}, {Action: OrgMembersRead},
